@@ -23,6 +23,7 @@ mod advanced;
 mod discord;
 mod games;
 mod message_logger;
+pub use games::{block_game, open_detected_games_menu};
 mod messages;
 mod notifications;
 mod sounds;
@@ -129,6 +130,8 @@ pub enum GameEvent {
     Blocked(String),
     Block,
     Unblock(usize),
+    /// The detected games' menu opens, to choose one never shown.
+    Detected,
 }
 
 fn pref(pref: Pref) -> Message {
