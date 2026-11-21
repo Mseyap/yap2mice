@@ -89,6 +89,16 @@ pub fn catch_up_status() -> crate::chat::CatchUp {
     }
 }
 
+/// The programs and games this device never shows as the game being played,
+/// each an executable (a file name or a full path) or the name shown after
+/// Playing. Detection running takes them at once.
+pub fn set_blocked_games(blocked: &[String]) {
+    #[cfg(feature = "discord")]
+    yapfast_discord::game_detection::custom_games::set_blocked(blocked.to_vec());
+    #[cfg(not(feature = "discord"))]
+    let _ = blocked;
+}
+
 #[cfg(feature = "discord")]
 use crate::chat::is_frame_layer;
 
