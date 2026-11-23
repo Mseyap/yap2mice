@@ -1238,16 +1238,20 @@ impl Tracker {
 
     /// Where the message log may have missed messages ([`crate::catchup`]):
     /// each DM, and each channel and thread of the servers that this account
-    /// can read, with the newest message Discord said it has. The DMs come
-    /// first, then the rest with the newest message first, as many as
-    /// [`CATCH_UP_MOST`]. A message request isn't asked for, nor a channel
-    /// that has no message.
-    pub(super) fn catch_up_targets(&self) -> Vec<crate::catchup::Target> {
+    /// can read, with the newest message Discord said it has, of those
+    /// `selected` says to look at, given a channel's server if it's in one and
+    /// the channel. The DMs come first, then the rest with the newest message
+    /// first, as many as [`CATCH_UP_MOST`]. A message request isn't asked
+    /// for, nor a channel that has no message.
+    pub(super) fn catch_up_targets(
+        &self,
+        selected: impl Fn(Option<&str>, &str) -> bool,
+    ) -> Vec<crate::catchup::Target> {
         use crate::catchup::Target;
         let mut targets: Vec<Target> = self
             .private
             .iter()
-            .filter(|dm| !dm.request)
+            .filter(|dm| !dm.request && selected(None, &dm.id))
             .filter_map(|dm| {
                 let last = self.unreads.last_message(&dm.id);
                 (last > 0).then(|| Target {
@@ -1265,7 +1269,9 @@ impl Tracker {
             let name: Arc<str> = Arc::from(server.name.as_str());
             let roles = self.my_roles.get(&server.id).map_or(&[][..], Vec::as_slice);
             for channel in server.text_channels.iter().chain(&server.threads) {
-                if server.access(channel, &self.me, roles) == ready::Access::Hidden {
+                if !selected(Some(&server.id), &channel.id)
+                    || server.access(channel, &self.me, roles) == ready::Access::Hidden
+                {
                     continue;
                 }
                 let last = self.unreads.last_message(&channel.id);
@@ -3739,7 +3745,7 @@ mod tests {
             ]}],
         });
         let tracker = Tracker::from_ready("1".into(), &ready, Default::default());
-        let targets = tracker.catch_up_targets();
+        let targets = tracker.catch_up_targets(|_, _| true);
         let seen: Vec<_> = targets
             .iter()
             .map(|target| (target.channel.as_str(), target.last, target.guild.as_deref()))
@@ -3760,6 +3766,23 @@ mod tests {
             (Some("Test"), "new"),
             "a channel carries the names the log's index takes"
         );
+        // Only what the log was told to look at: a DM and a channel chosen by
+        // name, and a whole server by its id.
+        fn chosen(names: &'static [&'static str]) -> impl Fn(Option<&str>, &str) -> bool {
+            move |guild, channel| {
+                names.contains(&channel) || guild.is_some_and(|guild| names.contains(&guild))
+            }
+        }
+        let only = |names: &'static [&'static str]| -> Vec<String> {
+            tracker
+                .catch_up_targets(chosen(names))
+                .into_iter()
+                .map(|target| target.channel)
+                .collect()
+        };
+        assert_eq!(only(&["20", "11"]), ["20", "11"]);
+        assert_eq!(only(&["10"]), ["12", "11"], "a server chooses its channels");
+        assert!(only(&[]).is_empty(), "nothing chosen, nothing looked at");
     }
 
     #[test]

@@ -1056,9 +1056,13 @@ Messages, each switch off until turned on (`yapfast-discord/src/logger.rs`;
   its line and a deletion (`msglog::lost`), where it was dropped before; the
   time it went isn't known. A channel nobody opens is read by Yapfast itself
   (`catchup.rs`, *Catch up on what was missed*, on unless turned off): as a
-  session connects, `Tracker::catch_up_targets` lists each DM (not a message
-  request) and each text channel and thread this account can read, with the
-  newest message READY gave it, DMs first and then the newest first, at most
+  session connects, `Tracker::catch_up_targets` lists the DMs (not message
+  requests) and the text channels and threads this account can read that
+  were chosen for the log by name, with the newest message READY gave each:
+  those listed under *Log only listed*, a listed server's channels included
+  (`msglog::selected`). With *Log all but listed* nothing is chosen, so
+  nothing is asked for, though the log still writes what arrives. DMs come
+  first and then the newest first, at most
   1,000. After 30 seconds, one at a time, it compares that with the newest the
   log has a line of (`msglog::newest`, from the last 256 KB of the channel's
   file, or all of it when a page of older history was written after the newest

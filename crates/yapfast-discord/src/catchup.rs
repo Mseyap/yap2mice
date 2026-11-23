@@ -4,9 +4,11 @@
 //! The message log ([`crate::msglog`]) writes what arrives while Yapfast
 //! runs, and a page of history it loads as a channel is opened. A channel
 //! nobody opens would miss the rest, and a message posted then and deleted
-//! later would have no words to show. As Yapfast connects, this looks at each
-//! DM, channel and thread this account can read, with the newest message
-//! Discord says it has, against the newest the log has a line of
+//! later would have no words to show. As Yapfast connects, this looks at the
+//! DMs, channels and threads this account can read that were chosen for the
+//! log by name (*Log only listed*, [`msglog::selected`]; with *Log all but
+//! listed* nothing is chosen, so nothing is asked for), with the newest
+//! message Discord says each has, against the newest the log has a line of
 //! ([`msglog::newest`]), and asks for what the log lacks, newest first, up to
 //! [`PAGES`] pages of [`PAGE`] messages for a channel with a log and one page
 //! for a channel with none, which it starts for [`NEW_MOST`] channels a
@@ -77,7 +79,8 @@ async fn run(api: Arc<Api>, targets: Vec<Target>) {
         if !msglog::catching_up() {
             break;
         }
-        if !msglog::wants(target.guild.as_deref(), &target.channel) {
+        // The rules may have changed since the list was made.
+        if !msglog::selected(target.guild.as_deref(), &target.channel) {
             continue;
         }
         // Reading a log's end is cheap, but not thousands at once.

@@ -253,7 +253,10 @@ async fn connected_session(
         .send(Live::CommandIndexStale(crate::commands::Stale::All));
     // The message log reads what channels got while Yapfast wasn't there, in
     // the background and until this session ends.
-    let catch_up = crate::catchup::start(shared.api.clone(), tracker.catch_up_targets());
+    let catch_up = crate::catchup::start(
+        shared.api.clone(),
+        tracker.catch_up_targets(crate::msglog::selected),
+    );
     let quiet = tracker.next_quiet(now_ms());
     let mut session = Session {
         gateway,

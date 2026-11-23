@@ -421,6 +421,18 @@ pub fn wants(guild: Option<&str>, channel: &str) -> bool {
     listed == whitelist()
 }
 
+/// Whether `channel`, in `guild` if it's in one, was chosen for the log by
+/// name: the rules are *Log only listed* and it, or its server, is on the
+/// list. With *Log all but listed* nothing is chosen, only the listed left
+/// out. What reads old messages by itself ([`crate::catchup`]) asks for
+/// these alone.
+pub fn selected(guild: Option<&str>, channel: &str) -> bool {
+    whitelist()
+        && lock(&LISTED)
+            .iter()
+            .any(|id| id == channel || Some(id.as_str()) == guild)
+}
+
 fn root() -> Option<PathBuf> {
     lock(&ROOT).clone()
 }
@@ -1014,10 +1026,16 @@ mod tests {
         assert!(toggle_listed("7"));
         assert!(!wants(Some("1"), "7"));
         assert!(wants(Some("1"), "8"));
+        // Log all but listed chooses nothing by name, the listed being left out.
+        assert!(!selected(Some("1"), "7") && !selected(Some("1"), "8"));
         set_whitelist(true);
         assert!(wants(Some("1"), "7"));
         assert!(!wants(Some("1"), "8"));
         assert!(wants(Some("7"), "8"));
+        // Log only listed chooses what is listed, a server's channels too.
+        assert!(selected(Some("1"), "7") && selected(None, "7"));
+        assert!(!selected(Some("1"), "8"));
+        assert!(selected(Some("7"), "8"));
         assert!(!toggle_listed("7"));
         assert!(!wants(Some("1"), "7"));
         assert!(super::logged("8").is_empty());
