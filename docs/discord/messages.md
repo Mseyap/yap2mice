@@ -1065,8 +1065,11 @@ Messages, each switch off until turned on (`yapfast-discord/src/logger.rs`;
   first and then the newest first, at most
   1,000. After 30 seconds, one at a time, it compares that with the newest the
   log has a line of (`msglog::newest`, from the last 256 KB of the channel's
-  file, or all of it when a page of older history was written after the newest
-  message: a guess too old only asks for a little more) and skips the channel
+  file: the newest message is at its end as the last to arrive, and a page of
+  older history written after it is followed by a line `{"t": "n", "n":
+  "<id>"}` that says which is newest, which the readers of the file skip, as
+  it says nothing of a message. A file written before those lines may give an
+  older message, which only asks for a little more) and skips the channel
   when the log has it. Otherwise it asks Discord for the newest page and then
   the pages before it (`Span::Before`) until one reaches the log's newest
   message, at most 10 pages of 50; a channel with no log gets one page, for

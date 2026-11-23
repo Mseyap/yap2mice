@@ -455,10 +455,12 @@ const NEWEST_TAIL: u64 = 256 * 1024;
 
 /// The newest message the log has a line of what it said for in `channel`,
 /// a message that came or was edited; none when it has none. It reads the
-/// end of the file, which holds it unless a page of history was written after
-/// it, and then the whole file. A message newer than the answer may be
-/// logged, never an older one missing: a guess that is too old only asks
-/// Discord for a little more.
+/// end of the file. The newest message is there, as the last to arrive,
+/// unless a page of history was written after it, which is followed by a
+/// line of the newest kind (`{"t": "n", "n": "<id>"}`) that says which it is,
+/// so that the end of the file always does. A file written before those lines
+/// can give an older message and the whole file is read only when the end
+/// has none: a guess that is too old only asks Discord for a little more.
 pub fn newest(channel: &str) -> Option<u64> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(lines_file(channel)?).ok()?;
@@ -475,8 +477,11 @@ pub fn newest(channel: &str) -> Option<u64> {
     }
     let newest = lines
         .filter_map(|line| serde_json::from_str::<Light>(line).ok())
-        .filter(|light| light.t == "c" || light.t == "e")
-        .filter_map(|light| light.message()?.parse::<u64>().ok())
+        .filter_map(|light| match light.t.as_str() {
+            "c" | "e" => light.message()?.parse::<u64>().ok(),
+            "n" => light.n.as_deref()?.parse::<u64>().ok(),
+            _ => None,
+        })
         .max();
     match newest {
         None if start > 0 => logged_ids(channel).into_iter().max(),
@@ -528,6 +533,10 @@ struct Light {
     id: Option<String>,
     #[serde(default)]
     m: Option<LightMessage>,
+    /// What a line of the newest kind says: the newest message of the
+    /// channel, as [`newest`] finds it.
+    #[serde(default)]
+    n: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -639,6 +648,7 @@ fn log_history(guild: Option<&str>, channel: &str, messages: Vec<Message>, delet
 fn log_history_now(channel: &str, messages: Vec<Message>, deleted: bool) {
     let bots = BOTS.load(Ordering::Relaxed);
     let known = logged_ids(channel);
+    let mut top = known.iter().copied().max().unwrap_or_default();
     let mut lines = Vec::new();
     for message in messages {
         if message.bot && !bots {
@@ -649,6 +659,7 @@ fn log_history_now(channel: &str, messages: Vec<Message>, deleted: bool) {
             .parse::<u64>()
             .is_ok_and(|order| known.contains(&order))
         {
+            top = top.max(message.order());
             lines.push(serde_json::json!({"t": "c", "m": &message}).to_string());
         }
         if deleted {
@@ -657,6 +668,14 @@ fn log_history_now(channel: &str, messages: Vec<Message>, deleted: bool) {
     }
     if !lines.is_empty() {
         append(channel, &lines);
+    }
+    // History is older than what the file's end held, and pushes it out of
+    // [`newest`]'s reach: a line of the newest kind says which it is.
+    if top > 0 && newest(channel) != Some(top) {
+        append(
+            channel,
+            &[serde_json::json!({"t": "n", "n": top.to_string()}).to_string()],
+        );
     }
 }
 
@@ -1120,12 +1139,22 @@ mod tests {
         log_history_now("30", vec![history("3"), history("4")], false);
         assert_eq!(newest("30"), Some(9));
         // So much older history after it that the end of the file doesn't
-        // hold it: the whole file is read.
-        let mut lines = vec![line("c", &said("1000000", "newest", false))];
-        lines.extend((1..=3000).map(|id| line("c", &said(&id.to_string(), &"x".repeat(100), false))));
-        append("31", &lines);
+        // hold it: the history leaves a line that says which message is the
+        // newest, so the end of the file still tells.
+        append("31", &[line("c", &said("1000000", "newest", false))]);
+        let older: Vec<_> = (1..=3000)
+            .map(|id| said(&id.to_string(), &"x".repeat(100), false))
+            .collect();
+        log_history_now("31", older, false);
         assert!(std::fs::metadata(lines_file("31").unwrap()).unwrap().len() > NEWEST_TAIL);
         assert_eq!(newest("31"), Some(1_000_000));
+        // And the lines of what each message said are as they were: the newest
+        // kind's line says nothing of a message.
+        assert_eq!(logged_ids("31").len(), 3001);
+        // A history page written again, with nothing new in it, adds no line.
+        let size = std::fs::metadata(lines_file("31").unwrap()).unwrap().len();
+        log_history_now("31", vec![said("5", "x", false)], false);
+        assert_eq!(std::fs::metadata(lines_file("31").unwrap()).unwrap().len(), size);
         let _ = std::fs::remove_dir_all(&root);
     }
 
