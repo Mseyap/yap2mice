@@ -25,7 +25,7 @@ impl<'a> Page<'a> {
             theme,
             "Open logs of deleted servers and channels",
             Kind::Plain,
-            Some(Message::Settings(Event::OpenDeletedLog)),
+            Some(crate::app::settings(Event::OpenDeletedLog)),
         )
         .icon(self.cx.look.icon(Icon::History, 18, ink));
         form::page([
