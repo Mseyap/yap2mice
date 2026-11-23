@@ -56,6 +56,13 @@ impl<'a> Page<'a> {
                 prefs.archive,
                 Pref::Archive,
             ),
+            form::heading(theme, "MISSED MESSAGES"),
+            self.flip(
+                "Catch up on what was missed",
+                "As Yapfast connects, it reads what your DMs and channels got while it wasn't running, slowly and in the background (one request about every 1.5 seconds, DMs first), and logs it, so a message deleted later still has its words. Up to 500 messages for a channel already logged; a channel with no log yet gets its newest 50, for up to 100 channels each time. Nothing is read while the log is off.",
+                prefs.log_catch_up.unwrap_or(true),
+                Pref::LogCatchUp,
+            ),
             form::heading(theme, "WHICH SERVERS AND CHANNELS"),
             text("Right-click a server or channel and choose Message log to list it.")
                 .size(13)

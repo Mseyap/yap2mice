@@ -232,6 +232,9 @@ pub struct Prefs {
     pub keep_edits: bool,
     pub log_bots: bool,
     pub archive: bool,
+    /// Whether what channels got while Yapfast wasn't there is read as it
+    /// connects; on unless turned off.
+    pub log_catch_up: Option<bool>,
     pub log_image_size: Option<i32>,
     pub log_gif_size: Option<i32>,
     pub log_video_size: Option<i32>,
@@ -309,6 +312,7 @@ impl Prefs {
             edits: self.keep_edits,
             bots: self.log_bots,
             archive: self.archive,
+            catch_up: self.log_catch_up.unwrap_or(true),
             image_mb: log_size_mb(self.log_image_size.unwrap_or(1)),
             gif_mb: log_size_mb(self.log_gif_size.unwrap_or(1)),
             video_mb: log_size_mb(self.log_video_size.unwrap_or(2)),

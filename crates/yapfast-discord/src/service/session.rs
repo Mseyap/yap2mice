@@ -251,6 +251,9 @@ async fn connected_session(
     let _ = shared
         .live
         .send(Live::CommandIndexStale(crate::commands::Stale::All));
+    // The message log reads what channels got while Yapfast wasn't there, in
+    // the background and until this session ends.
+    let catch_up = crate::catchup::start(shared.api.clone(), tracker.catch_up_targets());
     let quiet = tracker.next_quiet(now_ms());
     let mut session = Session {
         gateway,
@@ -269,6 +272,7 @@ async fn connected_session(
         streams: StreamOpenings::new(),
         searches: MemberSearches::default(),
         previews: mpsc::unbounded_channel(),
+        _catch_up: catch_up,
     };
     if let Err(error) = session.connect().await {
         return Ended::Failed(error);
@@ -316,6 +320,8 @@ struct Session<'a> {
     away_changes: Pin<Box<Sleep>>,
     /// Discord's answers when asked for message requests' latest messages.
     previews: (mpsc::UnboundedSender<Value>, mpsc::UnboundedReceiver<Value>),
+    /// The message log's catch-up, which ends with the session.
+    _catch_up: Option<crate::catchup::Running>,
 }
 
 impl Session<'_> {

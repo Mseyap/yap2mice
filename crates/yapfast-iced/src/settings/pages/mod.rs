@@ -55,6 +55,7 @@ pub enum Pref {
     KeepEdits(bool),
     LogBots(bool),
     Archive(bool),
+    LogCatchUp(bool),
     /// Which servers and channels the log keeps: 0 all but those listed, 1
     /// only those.
     LogMode(usize),
@@ -235,6 +236,12 @@ impl Settings {
                 prefs.archive = on;
                 let value = prefs.logging();
                 cx.keep("archive", on);
+                cx.dispatch(Action::SetLogging(value));
+            }
+            Pref::LogCatchUp(on) => {
+                prefs.log_catch_up = Some(on);
+                let value = prefs.logging();
+                cx.keep("log_catch_up", on);
                 cx.dispatch(Action::SetLogging(value));
             }
             Pref::LogMode(index) => cx.dispatch(Action::SetLogWhitelist(index == 1)),

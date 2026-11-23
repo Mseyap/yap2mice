@@ -4407,6 +4407,7 @@ impl Application {
                     messages: logging.deleted || logging.edits || logging.archive,
                     media: logging.archive,
                     bots: logging.bots,
+                    catch_up: logging.catch_up,
                     image_mb: logging.image_mb,
                     gif_mb: logging.gif_mb,
                     video_mb: logging.video_mb,

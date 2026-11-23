@@ -489,6 +489,8 @@ pub struct Logging {
     pub edits: bool,
     pub bots: bool,
     pub archive: bool,
+    /// What channels got while Yapfast wasn't there is read as it connects.
+    pub catch_up: bool,
     pub image_mb: u64,
     pub gif_mb: u64,
     pub video_mb: u64,
@@ -501,6 +503,7 @@ impl Default for Logging {
             edits: false,
             bots: false,
             archive: false,
+            catch_up: true,
             image_mb: 25,
             gif_mb: 25,
             video_mb: 100,

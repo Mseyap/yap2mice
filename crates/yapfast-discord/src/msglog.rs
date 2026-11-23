@@ -44,6 +44,7 @@ static ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 static MESSAGES: AtomicBool = AtomicBool::new(false);
 static MEDIA: AtomicBool = AtomicBool::new(false);
 static BOTS: AtomicBool = AtomicBool::new(false);
+static CATCH_UP: AtomicBool = AtomicBool::new(false);
 static LIMITS: [AtomicU64; 3] = [
     AtomicU64::new(25 * MB),
     AtomicU64::new(25 * MB),
@@ -99,6 +100,9 @@ pub struct Options {
     pub media: bool,
     /// Bots' and webhooks' messages count.
     pub bots: bool,
+    /// What channels got while Yapfast was closed or offline is read and
+    /// logged by itself as it connects, not as each channel is opened.
+    pub catch_up: bool,
     /// The largest picture, GIF and video, in MB; 0 for no limit.
     pub image_mb: u64,
     pub gif_mb: u64,
@@ -111,6 +115,7 @@ impl Default for Options {
             messages: false,
             media: false,
             bots: false,
+            catch_up: true,
             image_mb: 25,
             gif_mb: 25,
             video_mb: 100,
@@ -123,6 +128,7 @@ pub fn set(options: Options) {
     MESSAGES.store(options.messages || options.media, Ordering::Relaxed);
     MEDIA.store(options.media, Ordering::Relaxed);
     BOTS.store(options.bots, Ordering::Relaxed);
+    CATCH_UP.store(options.catch_up, Ordering::Relaxed);
     let bytes = |mb: u64| if mb == 0 { u64::MAX } else { mb.saturating_mul(MB) };
     LIMITS[0].store(bytes(options.image_mb), Ordering::Relaxed);
     LIMITS[1].store(bytes(options.gif_mb), Ordering::Relaxed);
@@ -422,6 +428,48 @@ fn root() -> Option<PathBuf> {
 /// Whether messages are being written.
 pub fn logging() -> bool {
     MESSAGES.load(Ordering::Relaxed) && root().is_some()
+}
+
+/// Whether the log reads what channels got while Yapfast wasn't there by
+/// itself ([`crate::catchup`]): it writes messages, and the switch is on.
+pub fn catching_up() -> bool {
+    logging() && CATCH_UP.load(Ordering::Relaxed)
+}
+
+/// How much of the end of a channel's file [`newest`] reads: the newest
+/// messages are the last it wrote, but for the older ones a page of history
+/// added after them.
+const NEWEST_TAIL: u64 = 256 * 1024;
+
+/// The newest message the log has a line of what it said for in `channel`,
+/// a message that came or was edited; none when it has none. It reads the
+/// end of the file, which holds it unless a page of history was written after
+/// it, and then the whole file. A message newer than the answer may be
+/// logged, never an older one missing: a guess that is too old only asks
+/// Discord for a little more.
+pub fn newest(channel: &str) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(lines_file(channel)?).ok()?;
+    let length = file.metadata().ok()?.len();
+    let start = length.saturating_sub(NEWEST_TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::new();
+    file.take(NEWEST_TAIL).read_to_end(&mut tail).ok()?;
+    let text = String::from_utf8_lossy(&tail);
+    let mut lines = text.lines();
+    // The first line of a tail the file's start isn't in may be cut.
+    if start > 0 {
+        lines.next();
+    }
+    let newest = lines
+        .filter_map(|line| serde_json::from_str::<Light>(line).ok())
+        .filter(|light| light.t == "c" || light.t == "e")
+        .filter_map(|light| light.message()?.parse::<u64>().ok())
+        .max();
+    match newest {
+        None if start > 0 => logged_ids(channel).into_iter().max(),
+        newest => newest,
+    }
 }
 
 /// A channel's id is a number, which keeps it a plain file name.
@@ -1038,6 +1086,28 @@ mod tests {
         let address = url::Url::from_file_path(&outside).unwrap().to_string();
         assert_eq!(local_path(&address), None);
         assert_eq!(local_path("https://cdn.discordapp.com/a.png"), None);
+        // The newest message the log has a line of: none for a channel it has
+        // none of, the newest that came or was edited, and still that with a
+        // page of older history written after it.
+        assert_eq!(newest("30"), None);
+        append(
+            "30",
+            &[
+                line("c", &said("5", "five", false)),
+                line("c", &said("9", "nine", false)),
+                serde_json::json!({"t": "d", "id": "20"}).to_string(),
+            ],
+        );
+        assert_eq!(newest("30"), Some(9));
+        log_history_now("30", vec![history("3"), history("4")], false);
+        assert_eq!(newest("30"), Some(9));
+        // So much older history after it that the end of the file doesn't
+        // hold it: the whole file is read.
+        let mut lines = vec![line("c", &said("1000000", "newest", false))];
+        lines.extend((1..=3000).map(|id| line("c", &said(&id.to_string(), &"x".repeat(100), false))));
+        append("31", &lines);
+        assert!(std::fs::metadata(lines_file("31").unwrap()).unwrap().len() > NEWEST_TAIL);
+        assert_eq!(newest("31"), Some(1_000_000));
         let _ = std::fs::remove_dir_all(&root);
     }
 

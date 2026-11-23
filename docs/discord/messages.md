@@ -1054,15 +1054,34 @@ Messages, each switch off until turned on (`yapfast-discord/src/logger.rs`;
   latest page lacks was deleted while Yapfast wasn't following the channel:
   with *Keep deleted messages* on it stays, marked deleted, and the log gets
   its line and a deletion (`msglog::lost`), where it was dropped before; the
-  time it went isn't known. A file larger than the
+  time it went isn't known. A channel nobody opens is read by Yapfast itself
+  (`catchup.rs`, *Catch up on what was missed*, on unless turned off): as a
+  session connects, `Tracker::catch_up_targets` lists each DM (not a message
+  request) and each text channel and thread this account can read, with the
+  newest message READY gave it, DMs first and then the newest first, at most
+  1,000. After 30 seconds, one at a time, it compares that with the newest the
+  log has a line of (`msglog::newest`, from the last 256 KB of the channel's
+  file, or all of it when a page of older history was written after the newest
+  message: a guess too old only asks for a little more) and skips the channel
+  when the log has it. Otherwise it asks Discord for the newest page and then
+  the pages before it (`Span::Before`) until one reaches the log's newest
+  message, at most 10 pages of 50; a channel with no log gets one page, for
+  at most 100 such channels a session. What it finds goes through
+  `msglog::backfill`, so a line is written only for a message the log lacks,
+  and the channel's place in the index is noted. One request goes about every
+  1.5 seconds under Discord's limits like any other, and it stops for the
+  session after three failures in a row or a 429, and when the session ends or
+  the switch or the log is turned off; the next connection tries again. A
+  message deleted while Yapfast was away has gone before it can be read, so
+  only what is still there is logged. A file larger than the
   largest the settings allow for its kind, or when the folder switch is off,
   isn't downloaded. It has no limit on the whole and nothing prunes it,
   unlike `MsgLogDataCache/`, which keeps each channel's newest 2,000 messages
   for the 300 channels used last.
 - Settings → Message Logger has the switches above, *Save messages and media*,
   which writes every message and its files, and the largest picture, GIF and
-  video to save: 5, 25, 100 or 500 MB, or no limit (`Action::SetLogging`,
-  `msglog::set`). *Keep deleted messages* and *Keep edit history* write
+  video to save: 5, 25, 100 or 500 MB, or no limit, and *Catch up on what
+  was missed* (`Action::SetLogging`, `msglog::set`). *Keep deleted messages* and *Keep edit history* write
   messages, without media, too, so what they keep survives a restart.
 - When a page of history loads, `OpenChannel::restore_logged` reads the
   channel's file (`msglog::logged`, which folds its lines, two passes, so the

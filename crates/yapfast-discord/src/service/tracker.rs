@@ -103,6 +103,9 @@ struct VoiceEntry {
     video: bool,
 }
 
+/// The most channels the message log's catch-up looks at in a connection.
+const CATCH_UP_MOST: usize = 1000;
+
 /// The account's servers and voice channels, kept current from gateway events.
 pub(super) struct Tracker {
     pub(super) me: String,
@@ -1231,6 +1234,56 @@ impl Tracker {
             files: message.attachments.len(),
         };
         self.previews.insert(channel.clone(), preview.clone()) != Some(preview)
+    }
+
+    /// Where the message log may have missed messages ([`crate::catchup`]):
+    /// each DM, and each channel and thread of the servers that this account
+    /// can read, with the newest message Discord said it has. The DMs come
+    /// first, then the rest with the newest message first, as many as
+    /// [`CATCH_UP_MOST`]. A message request isn't asked for, nor a channel
+    /// that has no message.
+    pub(super) fn catch_up_targets(&self) -> Vec<crate::catchup::Target> {
+        use crate::catchup::Target;
+        let mut targets: Vec<Target> = self
+            .private
+            .iter()
+            .filter(|dm| !dm.request)
+            .filter_map(|dm| {
+                let last = self.unreads.last_message(&dm.id);
+                (last > 0).then(|| Target {
+                    guild: None,
+                    server: None,
+                    channel: dm.id.clone(),
+                    name: dm.name.clone().unwrap_or_default(),
+                    last,
+                })
+            })
+            .collect();
+        let dms = targets.len();
+        for server in &self.servers {
+            let guild: Arc<str> = Arc::from(server.id.as_str());
+            let name: Arc<str> = Arc::from(server.name.as_str());
+            let roles = self.my_roles.get(&server.id).map_or(&[][..], Vec::as_slice);
+            for channel in server.text_channels.iter().chain(&server.threads) {
+                if server.access(channel, &self.me, roles) == ready::Access::Hidden {
+                    continue;
+                }
+                let last = self.unreads.last_message(&channel.id);
+                if last == 0 {
+                    continue;
+                }
+                targets.push(Target {
+                    guild: Some(guild.clone()),
+                    server: Some(name.clone()),
+                    channel: channel.id.clone(),
+                    name: channel.name.clone(),
+                    last,
+                });
+            }
+        }
+        targets[dms..].sort_by_key(|target| std::cmp::Reverse(target.last));
+        targets.truncate(CATCH_UP_MOST);
+        targets
     }
 
     /// The names of server `guild` and of its channel or thread `channel`, for
@@ -3665,6 +3718,48 @@ mod tests {
         );
         assert_eq!(tracker.snapshot().conversations.len(), 1);
         assert_eq!(tracker.kept.conversations.len(), 1);
+    }
+
+    #[test]
+    fn the_message_logs_catch_up_looks_at_dms_first_then_channels_newest_first() {
+        let ready = json!({
+            "user": {"id": "1", "username": "me"},
+            "users": [{"id": "2", "username": "ann"}, {"id": "3", "username": "bob"}],
+            "private_channels": [
+                {"id": "20", "type": 1, "recipient_ids": ["2"], "last_message_id": "500"},
+                {"id": "21", "type": 1, "recipient_ids": ["3"]},
+                {"id": "23", "type": 1, "recipient_ids": ["3"], "last_message_id": "900",
+                 "is_message_request": true},
+            ],
+            "guilds": [{"id": "10", "properties": {"name": "Test"}, "channels": [
+                {"id": "11", "name": "old", "type": 0, "position": 0, "last_message_id": "300"},
+                {"id": "12", "name": "new", "type": 0, "position": 1, "last_message_id": "800"},
+                {"id": "13", "name": "quiet", "type": 0, "position": 2},
+                {"id": "14", "name": "Lounge", "type": 2, "position": 3, "last_message_id": "950"},
+            ]}],
+        });
+        let tracker = Tracker::from_ready("1".into(), &ready, Default::default());
+        let targets = tracker.catch_up_targets();
+        let seen: Vec<_> = targets
+            .iter()
+            .map(|target| (target.channel.as_str(), target.last, target.guild.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                // A DM with a message; not one with none, nor a request.
+                ("20", 500, None),
+                // The channels, the newest message first, and no voice channel.
+                ("12", 800, Some("10")),
+                ("11", 300, Some("10")),
+            ]
+        );
+        let new = &targets[1];
+        assert_eq!(
+            (new.server.as_deref(), new.name.as_str()),
+            (Some("Test"), "new"),
+            "a channel carries the names the log's index takes"
+        );
     }
 
     #[test]
