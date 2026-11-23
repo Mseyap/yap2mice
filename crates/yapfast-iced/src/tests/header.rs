@@ -706,3 +706,34 @@ fn the_filters_dialog_writes_the_box_in_discords_order_and_searches() {
         Some(want)
     );
 }
+
+#[test]
+fn the_message_logs_catch_up_tab_says_what_the_catch_up_is_doing() {
+    let (mut app, _folder) = preview();
+    let room = app.selected.clone().expect("a room is open");
+    change(&mut app, |state| {
+        state.message_log = Some(yapfast_core::application::MessageLog {
+            room,
+            entries: Some(Ok(Vec::new())),
+            ..Default::default()
+        });
+    });
+    // The tab after Media, which nothing is catching up behind yet.
+    let _ = crate::header_popovers::popover_event(&mut app, crate::header_popovers::Event::LogTab(5));
+    assert!(shows(&app, "Catch-up"), "the tab");
+    assert!(shows(&app, "Not running"), "the state it is in");
+    assert!(shows(&app, "Now: nothing"));
+    assert!(
+        !shows(&app, "No saved pictures, GIFs or videos are logged for this channel."),
+        "it is no list of media"
+    );
+}
+
+#[test]
+fn a_line_of_the_catch_up_says_how_long_ago_it_was_written() {
+    assert_eq!(crate::header_popovers::written(1_000, 1_000), "just now");
+    assert_eq!(crate::header_popovers::written(1_000, 990), "10 s ago");
+    assert_eq!(crate::header_popovers::written(1_000, 880), "2 min ago");
+    assert_eq!(crate::header_popovers::written(10_000, 1_000), "2 h ago");
+    assert_eq!(crate::header_popovers::written(5, 10), "just now", "never negative");
+}

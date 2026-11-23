@@ -1248,6 +1248,10 @@ impl Tracker {
         selected: impl Fn(Option<&str>, &str) -> bool,
     ) -> Vec<crate::catchup::Target> {
         use crate::catchup::Target;
+        let names = self
+            .names
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut targets: Vec<Target> = self
             .private
             .iter()
@@ -1258,11 +1262,19 @@ impl Tracker {
                     guild: None,
                     server: None,
                     channel: dm.id.clone(),
-                    name: dm.name.clone().unwrap_or_default(),
+                    // A group's own name, or who it is with.
+                    name: dm.name.clone().unwrap_or_else(|| {
+                        dm.recipients
+                            .iter()
+                            .map(|user| names.user_name(user).unwrap_or("Discord user"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }),
                     last,
                 })
             })
             .collect();
+        drop(names);
         let dms = targets.len();
         for server in &self.servers {
             let guild: Arc<str> = Arc::from(server.id.as_str());

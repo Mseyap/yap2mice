@@ -79,7 +79,17 @@ pub struct Popovers {
     people_shown: Option<u64>,
     pub people_query: String,
     topic: Option<TopicShown>,
+    /// What the message log's catch-up was doing as the Catch-up tab last
+    /// asked, which it asks every [`CATCH_UP_EVERY`] while it shows, and
+    /// whether that clock runs.
+    catch_up: Option<yapfast_core::chat::CatchUp>,
+    catch_up_ticking: bool,
 }
+
+/// The message log window's Catch-up tab, after Media, and how often it asks
+/// what the catch-up is doing while it shows.
+const CATCH_UP_TAB: usize = 5;
+const CATCH_UP_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Popovers {
     /// Lets go of what's laid out in the old theme's inks: the pins' cards
@@ -106,6 +116,7 @@ impl Popovers {
             (state.thread_list().is_some(), popovers.is_open(state))
         };
         let before = shown(self, cx.state());
+        let mut task = Task::none();
         match event {
             Event::Pins => {
                 let open = pins_open(cx.state());
@@ -123,7 +134,33 @@ impl Popovers {
                     cx.dispatch(Action::ShowMessageLog(true));
                 }
             }
-            Event::LogTab(tab) => cx.dispatch(Action::SetLogTab(tab)),
+            Event::LogTab(tab) => {
+                cx.dispatch(Action::SetLogTab(tab));
+                // The Catch-up tab shows what is going on, so it asks again
+                // each second for as long as it shows, and no longer.
+                if tab == CATCH_UP_TAB {
+                    self.catch_up = Some(yapfast_core::discord::catch_up_status());
+                    if !self.catch_up_ticking {
+                        self.catch_up_ticking = true;
+                        task = crate::after(CATCH_UP_EVERY, Message::Popover(Event::CatchUpTick));
+                    }
+                }
+            }
+            Event::CatchUpTick => {
+                let state = cx.state();
+                let showing = log_open(state)
+                    && state
+                        .message_log
+                        .as_ref()
+                        .is_some_and(|log| log.tab == CATCH_UP_TAB);
+                if showing {
+                    self.catch_up = Some(yapfast_core::discord::catch_up_status());
+                    task = crate::after(CATCH_UP_EVERY, Message::Popover(Event::CatchUpTick));
+                } else {
+                    self.catch_up = None;
+                    self.catch_up_ticking = false;
+                }
+            }
             Event::LogOrder => cx.dispatch(Action::ToggleLogOrder),
             Event::LogMore => cx.dispatch(Action::ShowMoreLog),
             Event::LogJump(room, item) => {
@@ -222,7 +259,7 @@ impl Popovers {
         if shown(self, cx.state()) != before {
             cx.request(Request::Focus(Focus::Default));
         }
-        Task::none()
+        task
     }
 
     /// Closes whichever popover is open.
@@ -403,6 +440,8 @@ pub enum Event {
     /// The header's clock: the message log opens or closes.
     Log,
     LogTab(usize),
+    /// The Catch-up tab asks what the catch-up is doing, while it shows.
+    CatchUpTick,
     LogOrder,
     LogMore,
     /// A log entry's message, by its room and item.
@@ -496,6 +535,16 @@ pub fn popovers_sync(app: &mut App) {
         state.selected.as_deref() != Some(topic.room.as_str()) || state.topic.is_none()
     }) {
         app.popovers.topic = None;
+    }
+}
+
+/// How long before `now` (Unix seconds) a line of the catch-up was written.
+pub(crate) fn written(now: u64, at: u64) -> String {
+    match now.saturating_sub(at) {
+        0..=4 => "just now".to_owned(),
+        seconds @ 5..=59 => format!("{seconds} s ago"),
+        seconds @ 60..=3599 => format!("{} min ago", seconds / 60),
+        seconds => format!("{} h ago", seconds / 3600),
     }
 }
 
@@ -872,8 +921,15 @@ impl<'a> View<'a> {
         };
         let tabs = controls::choices_within(
             theme,
-            &["Deleted", "Ghost pings", "Edited", "Mass deletions", "Media"],
-            log.tab.min(4),
+            &[
+                "Deleted",
+                "Ghost pings",
+                "Edited",
+                "Mass deletions",
+                "Media",
+                "Catch-up",
+            ],
+            log.tab.min(CATCH_UP_TAB),
             LOG_WIDTH - 24.0,
             |tab| Message::Popover(Event::LogTab(tab)),
         );
@@ -908,6 +964,8 @@ impl<'a> View<'a> {
             Some(Ok(_)) => None,
         };
         let list = match note {
+            // What the catch-up is doing isn't a list of messages.
+            _ if log.tab == CATCH_UP_TAB => self.catch_up_view(),
             Some(note) => self.note(Some(Icon::History), note),
             None => {
                 let mut items: Vec<Element<'a, Message>> = Vec::new();
@@ -959,9 +1017,56 @@ impl<'a> View<'a> {
             Icon::History,
             self.heading(title),
             None,
-            Some(order.into()),
+            // The catch-up's lines are not messages to put in an order.
+            (log.tab != CATCH_UP_TAB).then(|| order.into()),
             body.into(),
         )
+    }
+
+    /// The Catch-up tab: what the catch-up is reading now, how far it has
+    /// gone, and what it did lately, the newest first.
+    fn catch_up_view(self) -> Element<'a, Message> {
+        use yapfast_core::chat::CatchUpState;
+        let theme = self.cx.look.theme;
+        let Some(status) = self.s.catch_up.as_ref() else {
+            return self.note(Some(Icon::History), "Asking what the catch-up is doing...".to_owned());
+        };
+        let state = match &status.state {
+            CatchUpState::Idle => "Not running".to_owned(),
+            CatchUpState::Waiting => "Waiting to start".to_owned(),
+            CatchUpState::Running => "Reading".to_owned(),
+            CatchUpState::Done => "Done".to_owned(),
+            CatchUpState::Stopped(why) => format!("Stopped: {why}"),
+        };
+        let now = match &status.current {
+            Some(place) => format!("Now: {place}"),
+            None => "Now: nothing".to_owned(),
+        };
+        let counts = format!(
+            "{} listed, {} compared with the log, {} read from Discord, {} messages logged",
+            status.listed, status.checked, status.read, status.logged
+        );
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut lines = column![].spacing(4);
+        for (at, line) in status.lines.iter().rev() {
+            lines = lines.push(
+                text(format!("{}  {line}", written(seconds, *at)))
+                    .size(13)
+                    .color(theme.secondary),
+            );
+        }
+        let content = column![
+            text(state).size(15).font(SEMIBOLD).color(theme.text),
+            text(now).size(14).color(theme.text),
+            text(counts).size(13).color(theme.muted),
+            container(lines).padding(Padding::ZERO.top(8)),
+        ]
+        .spacing(4)
+        .padding(12);
+        scroll_view(content).style(scrollbar(theme)).into()
     }
 
     /// The topic in full, under its line, its left edge level with the

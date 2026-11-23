@@ -511,6 +511,36 @@ impl Default for Logging {
     }
 }
 
+/// What the message log's catch-up is doing, for the log window's Catch-up
+/// tab: it reads what channels got while Yapfast wasn't there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CatchUp {
+    pub state: CatchUpState,
+    /// The place it is reading now and the page it asks for.
+    pub current: Option<String>,
+    /// How many places it was given, how many it compared with the log, how
+    /// many it asked Discord for, and how many messages it logged.
+    pub listed: usize,
+    pub checked: usize,
+    pub read: usize,
+    pub logged: usize,
+    /// What happened, the oldest first: when, in Unix seconds, and what.
+    pub lines: Vec<(u64, String)>,
+}
+
+/// Whether the catch-up is waiting, reading or over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CatchUpState {
+    /// It hasn't started: it's off, or there is nothing for it to read.
+    #[default]
+    Idle,
+    Waiting,
+    Running,
+    Done,
+    /// It ended early, and why.
+    Stopped(String),
+}
+
 /// A file size as people read it: bytes, KB, then MB.
 pub fn file_size(bytes: u64) -> String {
     match bytes {

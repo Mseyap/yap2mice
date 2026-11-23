@@ -278,7 +278,8 @@ pub struct MessageLog {
     pub gone: bool,
     /// The oldest first, rather than the newest.
     pub oldest_first: bool,
-    /// The tab: 0 deleted, 1 ghost pings, 2 edited, 3 mass deletions, 4 media.
+    /// The tab: 0 deleted, 1 ghost pings, 2 edited, 3 mass deletions, 4 media,
+    /// 5 the catch-up, which lists no messages but what it is reading.
     pub tab: usize,
     /// The channel's logged messages, the latest first; `None` while they're
     /// on their way.
@@ -304,7 +305,8 @@ impl MessageLog {
                 1 => entry.ghost,
                 2 => entry.edited,
                 3 => entry.deleted && entry.bulk,
-                _ => entry.media,
+                4 => entry.media,
+                _ => false,
             })
             .collect();
         // A stable sort, so a purge's messages keep the order they came in.
@@ -3850,7 +3852,7 @@ impl Application {
             Action::ShowMessageLog(shown) => self.show_message_log(shown),
             Action::SetLogTab(tab) => {
                 if let Some(log) = &mut self.state.message_log {
-                    log.tab = tab.min(4);
+                    log.tab = tab.min(5);
                 }
                 vec![]
             }

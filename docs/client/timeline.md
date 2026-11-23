@@ -24,8 +24,9 @@ search finding threads by name, Create starting one, and a thread clicked
 opening in its place (with Shift beside the channel). The message log's
 popover (a Discord channel's clock, or a server's menu's Open logs for
 server, which opens it beside the rail, or Settings' button for the deleted
-ones) has a tab for each of Deleted, Ghost pings, Edited, Mass deletions and
-Media, the order's button and Load more messages at the end of the list; its
+ones) has a tab for each of Deleted, Ghost pings, Edited, Mass deletions,
+Media and Catch-up (what the catch-up is reading, asked for each second while
+it shows), the order's button and Load more messages at the end of the list; its
 entries are found cards headed with their channel's name when the list holds
 more than one's, a click or Jump showing the message in its channel (none
 for a deleted channel's), and they're built again as their pictures come.

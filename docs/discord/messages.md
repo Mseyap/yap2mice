@@ -1114,7 +1114,16 @@ Messages, each switch off until turned on (`yapfast-discord/src/logger.rs`;
   what each said before quoted above it, *Mass deletions*, which came in a
   `MESSAGE_DELETE_BULK`, and *Media*, every message the log saved a picture,
   GIF or video of, deleted or not (`msglog::entries_with_media`, which finds
-  them by the files' names in `media/*/{channel}/`). `DiscordCommand::MessageLog` reads the channel's file
+  them by the files' names in `media/*/{channel}/`), and *Catch-up*, a small
+  live log of the background catch-up, which lists no messages: whether it is
+  waiting, reading, done or stopped and why, the place it is reading now and
+  its page ("Server, #channel, page 2 of up to 10"), how many places it was
+  given, compared with the log, read from Discord and how many messages it
+  logged, and the last 40 things that happened, the newest first, each with
+  how long ago (`catchup::status`, kept as it goes; `discord::catch_up_status`;
+  `catch_up_view`). It is the same in every log window, as the catch-up is
+  Yapfast's and not a channel's. While the tab shows, it asks once a second
+  (`Event::CatchUpTick`) and no clock runs otherwise. `DiscordCommand::MessageLog` reads the channel's file
   (`msglog::entries`) and builds each as a pinned message is built; its first
   pictures come from the files the log saved (`discord_text/message_log.rs`,
   decoded where they are), or from Discord when the log has none.

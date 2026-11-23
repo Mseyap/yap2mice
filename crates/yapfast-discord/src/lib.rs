@@ -8,7 +8,7 @@ pub mod cache;
 mod call_connection;
 pub mod call_stats;
 pub mod call_video;
-mod catchup;
+pub mod catchup;
 pub mod captcha;
 pub mod client;
 pub mod collectibles;

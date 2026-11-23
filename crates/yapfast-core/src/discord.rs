@@ -59,6 +59,36 @@ pub fn set_custom_games(games: &[(String, String)]) {
     let _ = games;
 }
 
+/// What the message log's catch-up is doing now, or did last; nothing without
+/// Discord.
+pub fn catch_up_status() -> crate::chat::CatchUp {
+    #[cfg(feature = "discord")]
+    {
+        use crate::chat::{CatchUp, CatchUpState};
+        use yapfast_discord::catchup::{State, status};
+        let status = status();
+        CatchUp {
+            state: match status.state {
+                State::Idle => CatchUpState::Idle,
+                State::Waiting => CatchUpState::Waiting,
+                State::Running => CatchUpState::Running,
+                State::Done => CatchUpState::Done,
+                State::Stopped(why) => CatchUpState::Stopped(why),
+            },
+            current: status.current,
+            listed: status.listed,
+            checked: status.checked,
+            read: status.read,
+            logged: status.logged,
+            lines: status.lines,
+        }
+    }
+    #[cfg(not(feature = "discord"))]
+    {
+        crate::chat::CatchUp::default()
+    }
+}
+
 #[cfg(feature = "discord")]
 use crate::chat::is_frame_layer;
 

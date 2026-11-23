@@ -20,8 +20,15 @@
 //! try again at the next connection. Discord's own limits ([`crate::limits`])
 //! apply to each request as to any. Nothing is held between channels: a
 //! channel's missed messages are held until they're written, then let go.
+//!
+//! What it is doing is kept in [`status`], for the Catch-up tab of the
+//! message log's window: the place it is reading now, how many it has gone
+//! through, and the last [`LINES`] things that happened.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
 
 use crate::{
     api::{Api, PAGE, Refused, Span},
@@ -42,6 +49,74 @@ const FIRST_PAGES: usize = 1;
 const NEW_MOST: usize = 100;
 /// Requests that fail one after another before it stops for the connection.
 const FAILED_MOST: usize = 3;
+/// How many lines of what happened [`status`] keeps.
+pub const LINES: usize = 40;
+
+/// Whether the catch-up is waiting, reading or over, and why it ended early.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    /// It hasn't started: it's off, or there is nothing for it to read.
+    #[default]
+    Idle,
+    /// It started and is waiting to begin.
+    Waiting,
+    /// It is going through the places it was given.
+    Running,
+    /// It went through all of them.
+    Done,
+    /// It ended before that, and why.
+    Stopped(String),
+}
+
+/// What the catch-up is doing, as the message log's window shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub state: State,
+    /// The place it is reading now and the page it asks for.
+    pub current: Option<String>,
+    /// How many places it was given, how many it compared with the log, how
+    /// many it asked Discord for, and how many messages it logged.
+    pub listed: usize,
+    pub checked: usize,
+    pub read: usize,
+    pub logged: usize,
+    /// What happened, the oldest first: when, in Unix seconds, and what.
+    pub lines: Vec<(u64, String)>,
+}
+
+static STATUS: Mutex<Status> = Mutex::new(Status {
+    state: State::Idle,
+    current: None,
+    listed: 0,
+    checked: 0,
+    read: 0,
+    logged: 0,
+    lines: Vec::new(),
+});
+
+/// What the catch-up is doing now, or did last.
+pub fn status() -> Status {
+    lock().clone()
+}
+
+fn lock() -> MutexGuard<'static, Status> {
+    STATUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Notes what happened, keeping the last [`LINES`] of it.
+fn note(status: &mut Status, line: impl Into<String>) {
+    if status.lines.len() >= LINES {
+        status.lines.remove(0);
+    }
+    status.lines.push((now_secs(), line.into()));
+}
 
 /// A channel the log may have missed messages of.
 pub(crate) struct Target {
@@ -49,9 +124,20 @@ pub(crate) struct Target {
     pub guild: Option<Arc<str>>,
     pub server: Option<Arc<str>>,
     pub channel: String,
+    /// Its own name, or for a DM who it is with.
     pub name: String,
     /// Its newest message, as Discord said as the session connected.
     pub last: u64,
+}
+
+impl Target {
+    /// Where it is, as the status says it.
+    fn place(&self) -> String {
+        match &self.server {
+            Some(server) => format!("{server}, #{}", self.name),
+            None => format!("DM with {}", self.name),
+        }
+    }
 }
 
 /// A catch-up going on; it ends with the session that started it.
@@ -60,23 +146,60 @@ pub(crate) struct Running(tokio::task::AbortHandle);
 impl Drop for Running {
     fn drop(&mut self) {
         self.0.abort();
+        let mut status = lock();
+        if matches!(status.state, State::Waiting | State::Running) {
+            status.state = State::Stopped("the session ended".into());
+            status.current = None;
+            note(&mut status, "Stopped: the session ended.");
+        }
     }
 }
 
 /// Starts reading `targets`, DMs first and then the rest as they're given,
 /// unless the log doesn't catch up or has nothing to look at.
 pub(crate) fn start(api: Arc<Api>, targets: Vec<Target>) -> Option<Running> {
-    if targets.is_empty() || !msglog::catching_up() {
+    let mut status = lock();
+    *status = Status::default();
+    if !msglog::catching_up() {
+        note(
+            &mut status,
+            "Not catching up: the switch is off or the log isn't writing.",
+        );
         return None;
     }
+    if targets.is_empty() {
+        note(
+            &mut status,
+            "Nothing to read: no DM or channel is chosen under Log only listed, or none has a message.",
+        );
+        return None;
+    }
+    status.state = State::Waiting;
+    status.listed = targets.len();
+    note(
+        &mut status,
+        format!(
+            "Starting in {} seconds, with {} places listed.",
+            START.as_secs(),
+            targets.len()
+        ),
+    );
+    drop(status);
     Some(Running(tokio::spawn(run(api, targets)).abort_handle()))
 }
 
 async fn run(api: Arc<Api>, targets: Vec<Target>) {
     tokio::time::sleep(START).await;
-    let (mut fresh, mut failed, mut looked, mut logged) = (0, 0, 0, 0);
+    {
+        let mut status = lock();
+        status.state = State::Running;
+        note(&mut status, "Started.");
+    }
+    let (mut fresh, mut failed) = (0, 0);
+    let mut stopped: Option<String> = None;
     for target in targets {
         if !msglog::catching_up() {
+            stopped = Some("it was turned off".into());
             break;
         }
         // The rules may have changed since the list was made.
@@ -90,6 +213,7 @@ async fn run(api: Arc<Api>, targets: Vec<Target>) {
             .await
             .ok()
             .flatten();
+        lock().checked += 1;
         let pages = match newest {
             // The log has the newest message already.
             Some(newest) if newest >= target.last => continue,
@@ -100,14 +224,26 @@ async fn run(api: Arc<Api>, targets: Vec<Target>) {
             }
             None => continue,
         };
-        looked += 1;
-        match missed(&api, &target.channel, newest.unwrap_or_default(), pages).await {
+        let place = target.place();
+        match missed(&api, &target.channel, &place, newest.unwrap_or_default(), pages).await {
             Ok(messages) => {
                 failed = 0;
-                if messages.is_empty() {
+                let count = messages.len();
+                {
+                    let mut status = lock();
+                    status.read += 1;
+                    status.current = None;
+                    status.logged += count;
+                    let line = match count {
+                        0 => format!("{place}: nothing new."),
+                        1 => format!("{place}: logged 1 message."),
+                        count => format!("{place}: logged {count} messages."),
+                    };
+                    note(&mut status, line);
+                }
+                if count == 0 {
                     continue;
                 }
-                logged += messages.len();
                 if let (Some(guild), Some(server)) = (&target.guild, &target.server) {
                     msglog::place(guild, &target.channel, || {
                         Some((server.to_string(), target.name.clone()))
@@ -121,30 +257,61 @@ async fn run(api: Arc<Api>, targets: Vec<Target>) {
                 let limited = error
                     .downcast_ref::<Refused>()
                     .is_some_and(Refused::rate_limited);
-                if limited || failed >= FAILED_MOST {
+                {
+                    let mut status = lock();
+                    status.current = None;
+                    let words: String = error.to_string().chars().take(100).collect();
+                    note(&mut status, format!("{place}: could not read it ({words})."));
+                }
+                if limited {
+                    stopped = Some("Discord asked Yapfast to slow down".into());
+                    break;
+                }
+                if failed >= FAILED_MOST {
+                    stopped = Some(format!("{FAILED_MOST} requests failed in a row"));
                     break;
                 }
             }
         }
     }
+    let mut status = lock();
+    status.current = None;
+    let (checked, read, logged) = (status.checked, status.read, status.logged);
+    match stopped {
+        Some(why) => {
+            note(&mut status, format!("Stopped: {why}."));
+            status.state = State::Stopped(why);
+        }
+        None => {
+            status.state = State::Done;
+            note(
+                &mut status,
+                format!("Done: {checked} places compared, {read} read, {logged} messages logged."),
+            );
+        }
+    }
+    drop(status);
     tracing::info!(
-        looked,
+        checked,
+        read,
         logged,
         "read the messages channels got while Yapfast wasn't there"
     );
 }
 
-/// The messages of `channel` newer than `newest`, newest page first, up to
-/// `pages` of them.
+/// The messages of `channel`, which the status calls `place`, newer than
+/// `newest`, newest page first, up to `pages` of them.
 async fn missed(
     api: &Api,
     channel: &str,
+    place: &str,
     newest: u64,
     pages: usize,
 ) -> anyhow::Result<Vec<Message>> {
     let mut found = Vec::new();
     let mut before: Option<String> = None;
-    for _ in 0..pages {
+    for page in 0..pages {
+        lock().current = Some(format!("{place}, page {} of up to {pages}", page + 1));
         tokio::time::sleep(PAUSE).await;
         let span = match &before {
             Some(id) => Span::Before(id),
@@ -193,5 +360,32 @@ mod tests {
         assert!(more(0, Some(1), PAGE));
         // A page of nothing.
         assert!(!more(0, None, 0));
+    }
+
+    #[test]
+    fn the_status_keeps_the_last_lines_and_names_where_it_is_reading() {
+        let mut status = Status::default();
+        for line in 0..LINES + 5 {
+            note(&mut status, format!("line {line}"));
+        }
+        assert_eq!(status.lines.len(), LINES);
+        assert_eq!(status.lines[0].1, "line 5", "the oldest went");
+        assert_eq!(status.lines[LINES - 1].1, format!("line {}", LINES + 4));
+        let channel = Target {
+            guild: Some("1".into()),
+            server: Some("Guild".into()),
+            channel: "2".into(),
+            name: "general".into(),
+            last: 3,
+        };
+        assert_eq!(channel.place(), "Guild, #general");
+        let dm = Target {
+            guild: None,
+            server: None,
+            channel: "4".into(),
+            name: "Ann".into(),
+            last: 5,
+        };
+        assert_eq!(dm.place(), "DM with Ann");
     }
 }
