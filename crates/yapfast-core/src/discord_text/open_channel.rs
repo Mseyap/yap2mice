@@ -1741,6 +1741,7 @@ impl OpenChannel {
             names: discord.names_version(),
             me: me.clone(),
             blocked: snapshot.blocked.clone(),
+            ignored: snapshot.ignored.clone(),
             server: server.clone(),
             may_pin,
             may_forward,
@@ -1776,7 +1777,11 @@ impl OpenChannel {
                 Some(row)
                     if row.id.strip_prefix(prefix) == Some(key.as_str())
                         && row.thread
-                            == self.thread_link(server.map(|server| &**server), message) =>
+                            == self.thread_link(
+                                &snapshot.names,
+                                server.map(|server| &**server),
+                                message,
+                            ) =>
                 {
                     row
                 }
@@ -2046,6 +2051,7 @@ impl OpenChannel {
             edited: message.edited,
             deleted: message.deleted,
             blocked: snapshot.blocked.contains(&message.author_id),
+            ignored: snapshot.ignored.contains(&message.author_id),
             mentions_me: message.names_me(me, marks),
             replies_to_me: message.replies_to(me),
             delivery: Delivery::Sent,
@@ -2071,18 +2077,23 @@ impl OpenChannel {
             can_forward: message.forwardable && self.rendered_with.may_forward,
             pinned: message.pinned,
             can_pin: ordinary && shared && self.rendered_with.may_pin,
-            thread: self.thread_link(server, message),
+            thread: self.thread_link(&snapshot.names, server, message),
             poll: message.poll.as_ref().map(|poll| chat_poll(poll, own)),
             voice: chat_voice(message),
             notice: chat_notice(message),
         }
     }
 
-    /// The thread a message leads to, as Yapfast knows it now if it does: its
-    /// name and count change after the message.
-    /// Whether a thread a shown message leads to changed apart from it: its
-    /// name, its count or whether it's archived, which its link shows.
-    pub(super) fn links_changed(&self, snapshot: &yapfast_discord::service::Snapshot) -> bool {
+    /// Whether the list of accounts whose messages are collapsed changed.
+    pub(super) fn message_visibility_changed(&self, snapshot: &Snapshot) -> bool {
+        let previous = &self.rendered_with;
+        (!Arc::ptr_eq(&previous.ignored, &snapshot.ignored) && previous.ignored != snapshot.ignored)
+            || (!Arc::ptr_eq(&previous.blocked, &snapshot.blocked)
+                && previous.blocked != snapshot.blocked)
+    }
+
+    /// Whether a thread link's name, count, or archived state changed.
+    pub(super) fn links_changed(&self, snapshot: &Snapshot) -> bool {
         let server = snapshot
             .servers
             .iter()
@@ -2090,16 +2101,15 @@ impl OpenChannel {
             .map(|server| &*server.server);
         self.rendered.iter().any(|(order, row)| {
             row.thread.is_some()
-                && self
-                    .shown
-                    .messages
-                    .get(order)
-                    .is_some_and(|message| row.thread != self.thread_link(server, message))
+                && self.shown.messages.get(order).is_some_and(|message| {
+                    row.thread != self.thread_link(&snapshot.names, server, message)
+                })
         })
     }
 
     fn thread_link(
         &self,
+        names: &yapfast_discord::service::SharedNames,
         server: Option<&yapfast_discord::ready::Server>,
         message: &Message,
     ) -> Option<ThreadLink> {
@@ -2107,6 +2117,15 @@ impl OpenChannel {
         let known =
             server.and_then(|server| server.threads.iter().find(|known| known.id == link.id));
         let details = known.and_then(|known| known.thread.as_deref());
+        let recent = server
+            .zip(details.and_then(|details| details.recent.as_deref()))
+            .map(|(server, recent)| discord::recent_message(server, &names.read(), recent));
+        // Its newest message's time, else its start's, which its id holds.
+        let last = details
+            .map(|details| details.last_message)
+            .filter(|&last| last != 0)
+            .or_else(|| link.id.parse().ok())
+            .unwrap_or_default();
         Some(ThreadLink {
             room: discord::room_id(&self.guild, &link.id),
             name: known.map_or_else(|| link.name.clone(), |known| known.name.clone()),
@@ -2115,6 +2134,8 @@ impl OpenChannel {
                 .map(|details| details.messages)
                 .or((message.system.is_none()).then_some(link.messages)),
             archived: details.map_or(link.archived, |details| details.archived),
+            recent,
+            active_ms: discord::snowflake_ms(last),
         })
     }
 
@@ -2140,6 +2161,7 @@ pub(super) struct Rendering {
     pub(super) names: u64,
     pub(super) me: String,
     pub(super) blocked: Arc<[String]>,
+    pub(super) ignored: Arc<[String]>,
     pub(super) server: Option<MarkedServer>,
     /// This account may pin messages here: anyone may in a DM.
     pub(super) may_pin: bool,
@@ -2179,6 +2201,7 @@ impl Rendering {
         self.names == other.names
             && self.me == other.me
             && self.blocked == other.blocked
+            && self.ignored == other.ignored
             && self.may_pin == other.may_pin
             && self.may_forward == other.may_forward
             && self.deletes == other.deletes

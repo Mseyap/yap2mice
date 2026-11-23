@@ -165,8 +165,8 @@ errors make it taller than the minimum window. SSO and OAuth are still pending.
 - Mention someone by typing `@` and picking from the room's members. The
   message links to them (`[Name](https://matrix.to/#/@user:server)`) and lists
   them in `m.mentions`, so their client notifies them. Who else is typing
-  shows just above the composer, gently pulsing, after three dots under the
-  avatars that rise in turn, and Yapfast tells the room while you type unless a
+  shows in its own strip over the composer, the names strong, after three
+  dots that pulse in turn, and Yapfast tells the room while you type unless a
   setting turns it off.
 - Hover or click a message for its toolbar: your three most used reactions, Add
   reaction, Edit on your own message or Reply on someone else's, Forward on a
@@ -757,4 +757,9 @@ font for it, loaded the first time the shaper can't draw it (`char_fonts` in
 `fonts.rs`): fontconfig's best match on Linux; on Windows, which has no
 fontconfig, the first of Segoe UI, Segoe UI Symbol, Cambria Math, Segoe UI
 Historic, Gadugi, Ebrima, Microsoft Himalaya, MS Gothic, SimSun-ExtB and
-Segoe UI Emoji whose character map has it.
+Segoe UI Emoji whose character map has it. A Han ideograph, kana or hangul
+tries Microsoft YaHei, Microsoft JhengHei, Yu Gothic, Malgun Gothic and SimSun
+before those: the font for the locale's language, such as Yu Gothic for
+Japanese, lacks many of the others' ideographs, which showed as boxes beside
+the ones it has (issue #192). No CJK font is bundled, and one is opened only
+when a character falls through to it.

@@ -92,8 +92,11 @@ pub struct ChatRoom {
     /// decides apart from sending: a read-only channel may still take
     /// reactions.
     pub reacts: Reacts,
-    /// A Discord channel or thread whose slowmode this account waits out
-    /// between messages.
+    /// A Discord channel's or thread's slowmode, the seconds each member
+    /// waits between messages; 0 without one.
+    pub slowmode: u32,
+    /// Whether this account waits out that slowmode, as those who may
+    /// bypass it don't.
     pub slowed: bool,
     /// When this account's timeout in the room's Discord server ends, in
     /// Unix milliseconds, while it lasts.
@@ -1359,6 +1362,11 @@ pub struct ThreadLink {
     /// Its messages after the first, when Yapfast knows.
     pub messages: Option<u64>,
     pub archived: bool,
+    /// Its newest message, while Yapfast knows it.
+    pub recent: Option<RecentMessage>,
+    /// When it was last active, in Unix milliseconds: its newest message's
+    /// time, else its own start.
+    pub active_ms: u64,
 }
 
 /// A Discord thread as a channel's list of its threads shows it.
@@ -1443,6 +1451,9 @@ pub struct ThreadPerson {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RecentMessage {
     pub author: ThreadPerson,
+    /// The server tag its author wears, which a message's thread card shows
+    /// after the name.
+    pub tag: Option<ServerTag>,
     /// Its text on one line, mentions and custom emoji as text.
     pub text: String,
 }
@@ -2167,6 +2178,8 @@ pub struct ChatMessage {
     pub deleted: bool,
     /// From someone this account blocked: it shows collapsed until asked for.
     pub blocked: bool,
+    /// From someone this account ignored: it shows collapsed until revealed.
+    pub ignored: bool,
     /// Mentions this account or a group it's in, other than as a reply to
     /// its message. The timeline highlights it.
     pub mentions_me: bool,
@@ -3396,6 +3409,14 @@ pub enum DiscordCommand {
     /// Set the Discord status: `online`, `idle`, `dnd` or `invisible`;
     /// [`Event::StatusSet`] follows.
     SetStatus(String),
+    /// Places a server in a folder or moves a server or folder beside a tile.
+    FileServer {
+        server: String,
+        source_folder: bool,
+        target: String,
+        folder: bool,
+        before: Option<bool>,
+    },
     /// Share the game the Discord account plays, or stop;
     /// [`Event::ShowGameSet`] follows.
     ShowGame(bool),
@@ -4477,6 +4498,8 @@ pub enum Event {
     CustomStatusSet(Result<(), String>),
     /// Whether [`DiscordCommand::SetStatus`] changed it, or why not.
     StatusSet(Result<(), String>),
+    /// Whether the account's server folders were saved.
+    ServerFiled(Result<(), String>),
     /// Whether [`DiscordCommand::ShowGame`] changed it, or why not.
     ShowGameSet(Result<(), String>),
     /// Whether [`DiscordCommand::SoundboardVolume`] changed it, or why not.
