@@ -1492,7 +1492,7 @@ impl AppState {
     /// they can't.
     pub fn drop_refusal(&self, paths: &[PathBuf]) -> Option<chat::Refusal> {
         let limit = self.selected_room().map_or(0, |room| room.upload_limit);
-        chat::Refusal::of(paths, self.staged().len(), limit)
+        chat::Refusal::of(paths, self.staged().len(), limit, self.bypass.clips)
     }
 
     /// Where files dropped on the window go, as Discord's client names it:

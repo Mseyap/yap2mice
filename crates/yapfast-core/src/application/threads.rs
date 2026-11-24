@@ -266,7 +266,7 @@ impl AppState {
     /// they can't.
     pub fn first_drop_refusal(&self, paths: &[PathBuf]) -> Option<chat::Refusal> {
         let staged = self.new_thread().map_or(0, |form| form.files.len());
-        chat::Refusal::of(paths, staged, self.first_upload_limit())
+        chat::Refusal::of(paths, staged, self.first_upload_limit(), false)
     }
 }
 

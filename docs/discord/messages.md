@@ -284,7 +284,7 @@ Yapfast is back, rather than showing an error.
     sticker's picture in full size (`ready::sticker_file`) and sends it as a
     file in a message of its own. A Lottie sticker is not a picture, so it
     gives a notice instead.
-  - *Send large videos as clips.* Discord takes a clip up to 100 MB
+  - *Send large videos and pictures as clips.* Discord takes a clip up to 100 MB
     (`api::CLIP_LIMIT`) from any account. A staged MP4, M4V or MOV larger
     than the room's file limit, up to that, is a clip
     (`AppState::goes_as_clip`, `OutgoingFile::clip`); *Send every video as a
@@ -297,7 +297,24 @@ Yapfast is back, rather than showing an error.
     with the mark (`api::mark_clip`). Its upload asks
     `is_clip: true`, and its attachment in the message carries `is_clip`,
     `clip_created_at`, `clip_participant_ids` and `application_id`, as a
-    clip recorded by Discord does. It goes under an `.mp4` name. Other kinds
+    clip recorded by Discord does. It goes under an `.mp4` name. A picture
+    larger than the room's file limit (PNG, JPEG, GIF or WebP, up to the same
+    100 MB) is a clip too, turned into a video when it goes
+    (`picture_clip::picture_clip`, in a blocking task, reading the file as
+    it needs it): decoded as RGBA, over the chat's background where it is
+    transparent, scaled to fit 3840 by 2160 and made even, and encoded by
+    x264 as the Go Live encoder does (`encode::Encoder`, H.264 Main, the
+    faster preset, about 3 bits a pixel for a still and 0.15 a pixel of each
+    frame of a GIF), then put in an MP4 (`mp4_write::h264_mp4`, already in
+    the clip's form, so `make_clip`'s rewrite is skipped) and marked. A still
+    is one frame that shows for 2 seconds; a GIF keeps each frame's time, at
+    most 3,000 frames, and only the first picture of a WebP is taken. A
+    picture of more than 40 million pixels isn't opened, as decoding it takes
+    about 7 bytes a pixel for a moment, and *Send every video as a clip* does
+    not apply to pictures, which a message shows as they are when they fit.
+    A file dropped on the window, or chosen, may be that large when the switch
+    is on (`Refusal::of`, `stage_files`), a video's too.
+    Other kinds
     of file, and forum posts, are not clips yet: a WebM, an MKV, audio or an
     archive would first need its video remuxed into an MP4.
 - Link previews and bots' cards show from the embeds Discord adds to a

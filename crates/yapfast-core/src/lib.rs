@@ -24,6 +24,8 @@ pub mod chat;
 pub mod cli;
 #[cfg(feature = "discord")]
 pub mod clip;
+#[cfg(feature = "discord")]
+pub mod picture_clip;
 pub mod clock;
 #[cfg(feature = "discord")]
 mod declick;

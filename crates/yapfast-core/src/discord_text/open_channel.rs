@@ -930,6 +930,22 @@ impl OpenChannel {
             let result = async {
                 let mut read = Vec::with_capacity(files.len());
                 for (path, name, spoiler, clip) in files {
+                    if clip && crate::chat::is_picture(&name) {
+                        // A picture goes as a video: decoded and encoded
+                        // from the file, a frame at a time, which isn't for
+                        // the thread that runs the application either.
+                        let from = path.clone();
+                        let data = tokio::task::spawn_blocking(move || {
+                            crate::picture_clip::picture_clip(&from)
+                        })
+                        .await
+                        .map_err(|_| format!("Yapfast could not prepare {name}."))?
+                        .map_err(|why| {
+                            format!("Yapfast could not turn {name} into a clip: {why}.")
+                        })?;
+                        read.push((upload_name(&clip_name(&name), spoiler), data));
+                        continue;
+                    }
                     let data = tokio::fs::read(&path)
                         .await
                         .map_err(|_| format!("Yapfast could not read {name}."))?;

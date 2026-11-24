@@ -506,27 +506,36 @@ impl Application {
     }
 }
 
-/// Whether the file at `path` is a video that can go as a clip.
+/// Whether the file at `path` is a video that can go as a clip as it is, or a
+/// picture that can go as one once it is turned into a video.
 fn path_can_clip(path: &std::path::Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| chat::can_clip(&name.to_string_lossy()))
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        chat::can_clip(&name) || chat::is_picture(&name)
+    })
 }
 
 impl AppState {
     /// Whether `file`, staged in room `id`, goes as a clip: the clips switch is
-    /// on, it is a video a clip can carry within a clip's limit, and it is
-    /// larger than the file limit of the room, or the force switch is on.
+    /// on, it can be carried within a clip's limit, and it is larger than the
+    /// file limit of the room. A video also goes as one when the force switch
+    /// is on, whatever its size; a picture, which is made into a video to go
+    /// so (`picture_clip.rs`), only when it is too large as it is.
     pub(super) fn goes_as_clip(&self, id: &str, file: &chat::Staged) -> bool {
+        let over = || {
+            self.rooms
+                .iter()
+                .find(|room| room.id == id)
+                .is_some_and(|room| file.size > room.upload_limit)
+        };
         self.bypass.clips
             && Network::of(id) == Network::Discord
-            && chat::can_clip(&file.name)
             && file.size <= chat::CLIP_LIMIT
-            && (self.bypass.force_clips
-                || self
-                    .rooms
-                    .iter()
-                    .find(|room| room.id == id)
-                    .is_some_and(|room| file.size > room.upload_limit))
+            && if chat::can_clip(&file.name) {
+                self.bypass.force_clips || over()
+            } else {
+                chat::is_picture(&file.name) && over()
+            }
     }
 }
 
@@ -536,8 +545,8 @@ pub(super) fn has_markdown(body: &str) -> bool {
 }
 
 /// Adds files to a message's, up to as many and as large as it takes:
-/// why any couldn't go, if any couldn't. With `clips`, a video that can go as
-/// a clip may be as large as a clip is.
+/// why any couldn't go, if any couldn't. With `clips`, a video or a picture
+/// that can go as a clip may be as large as a clip is.
 pub(super) fn stage_files(
     staged: &mut Vec<chat::Staged>,
     paths: Vec<PathBuf>,
@@ -553,7 +562,7 @@ pub(super) fn stage_files(
             ));
             break;
         }
-        // A video the clips switch can send as a clip may be larger.
+        // A video or picture the clips switch can send as a clip may be larger.
         let limit = if clips && path_can_clip(&path) {
             limit.max(chat::CLIP_LIMIT)
         } else {

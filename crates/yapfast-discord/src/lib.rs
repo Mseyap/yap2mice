@@ -36,6 +36,7 @@ pub mod marked;
 pub mod member_list;
 pub mod message;
 pub mod mfa;
+pub mod mp4_write;
 pub mod notifications;
 pub mod oauth;
 pub mod opus;
