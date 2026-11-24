@@ -11,8 +11,7 @@
 //! message Discord says each has, against the newest the log has a line of
 //! ([`msglog::newest`]), and asks for what the log lacks, newest first, up to
 //! [`PAGES`] pages of [`PAGE`] messages for a channel with a log and one page
-//! for a channel with none, which it starts for [`NEW_MOST`] channels a
-//! connection.
+//! for a channel with none, which it starts for [`NEW_MOST`] channels a pass.
 //!
 //! It is slow on purpose: one request every [`PAUSE`], after [`START`], the
 //! DMs first and then the channels with the newest messages first, and it
@@ -51,7 +50,7 @@ const PAUSE: Duration = Duration::from_millis(1500);
 /// How many pages of a channel the log has lines of it asks for.
 const PAGES: usize = 10;
 /// How many pages of a channel the log has no line of it asks for, and how
-/// many such channels it starts in a connection.
+/// many such channels it starts in a pass.
 const FIRST_PAGES: usize = 1;
 const NEW_MOST: usize = 100;
 /// Requests that fail one after another before it stops for the connection.

@@ -1073,7 +1073,7 @@ Messages, each switch off until turned on (`yapfast-discord/src/logger.rs`;
   when the log has it. Otherwise it asks Discord for the newest page and then
   the pages before it (`Span::Before`) until one reaches the log's newest
   message, at most 10 pages of 50; a channel with no log gets one page, for
-  at most 100 such channels a session. What it finds goes through
+  at most 100 such channels a pass, so a long list is covered over several. What it finds goes through
   `msglog::backfill`, so a line is written only for a message the log lacks,
   and the channel's place in the index is noted. One request goes about every
   1.5 seconds under Discord's limits like any other, and it stops for the
