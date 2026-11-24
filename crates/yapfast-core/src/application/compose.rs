@@ -520,21 +520,23 @@ impl AppState {
     /// on, it can be carried within a clip's limit, and it is larger than the
     /// file limit of the room. A video also goes as one when the force switch
     /// is on, whatever its size; a picture, which is made into a video to go
-    /// so (`picture_clip.rs`), only when it is too large as it is.
+    /// so (`picture_clip.rs`), when it is 10 MB or more, or more than the
+    /// room takes ([`chat::picture_goes_as_clip`]), whatever the room's limit
+    /// is above that.
     pub(super) fn goes_as_clip(&self, id: &str, file: &chat::Staged) -> bool {
-        let over = || {
-            self.rooms
-                .iter()
-                .find(|room| room.id == id)
-                .is_some_and(|room| file.size > room.upload_limit)
-        };
+        let limit = self
+            .rooms
+            .iter()
+            .find(|room| room.id == id)
+            .map(|room| room.upload_limit);
         self.bypass.clips
             && Network::of(id) == Network::Discord
             && file.size <= chat::CLIP_LIMIT
             && if chat::can_clip(&file.name) {
-                self.bypass.force_clips || over()
+                self.bypass.force_clips || limit.is_some_and(|limit| file.size > limit)
             } else {
-                chat::is_picture(&file.name) && over()
+                chat::is_picture(&file.name)
+                    && limit.is_some_and(|limit| chat::picture_goes_as_clip(file.size, limit))
             }
     }
 }

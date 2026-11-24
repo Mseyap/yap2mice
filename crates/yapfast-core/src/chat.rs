@@ -311,6 +311,17 @@ pub struct Staged {
     pub spoiler: bool,
 }
 
+/// The size from which a picture goes as a clip, whatever its room's limit:
+/// Discord's file limit without Nitro, 10 MB.
+pub const PICTURE_CLIP_FROM: u64 = 10 * 1024 * 1024;
+
+/// Whether a picture of `size` bytes goes as a clip, in a room that takes
+/// files of up to `limit`: it is [`PICTURE_CLIP_FROM`] or more, or more than
+/// the room takes, as a room with a lower limit does.
+pub fn picture_goes_as_clip(size: u64, limit: u64) -> bool {
+    size >= PICTURE_CLIP_FROM || size > limit
+}
+
 /// Whether `name` is a picture the composer can preview, which can go as a
 /// clip when it is too large ([`Bypass::clips`]).
 pub fn is_picture(name: &str) -> bool {
@@ -6126,6 +6137,18 @@ mod clip_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
         }
+    }
+
+    #[test]
+    fn a_picture_of_10_mb_or_more_goes_as_a_clip_whatever_the_rooms_limit() {
+        const MB: u64 = 1024 * 1024;
+        // A room that takes 50 MB still has 10 MB pictures sent as clips.
+        assert!(picture_goes_as_clip(10 * MB, 50 * MB));
+        assert!(picture_goes_as_clip(40 * MB, 100 * MB));
+        assert!(!picture_goes_as_clip(10 * MB - 1, 50 * MB));
+        // A room with a lower limit has what it can't take sent as one.
+        assert!(picture_goes_as_clip(9 * MB, 8 * MB));
+        assert!(!picture_goes_as_clip(7 * MB, 8 * MB));
     }
 
     #[test]

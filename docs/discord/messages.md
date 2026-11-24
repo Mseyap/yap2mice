@@ -297,8 +297,8 @@ Yapfast is back, rather than showing an error.
     with the mark (`api::mark_clip`). Its upload asks
     `is_clip: true`, and its attachment in the message carries `is_clip`,
     `clip_created_at`, `clip_participant_ids` and `application_id`, as a
-    clip recorded by Discord does. It goes under an `.mp4` name. A picture
-    larger than the room's file limit (PNG, JPEG, GIF or WebP, up to the same
+    clip recorded by Discord does. It goes under an `.mp4` name. A picture of
+    10 MB or more, or more than the room takes if that is less (PNG, JPEG, GIF or WebP, up to the same
     100 MB) is a clip too, turned into a video when it goes
     (`picture_clip::picture_clip`, in a blocking task, reading the file as
     it needs it): decoded as RGBA, over the chat's background where it is
@@ -311,7 +311,7 @@ Yapfast is back, rather than showing an error.
     most 3,000 frames, and only the first picture of a WebP is taken. A
     picture of more than 40 million pixels isn't opened, as decoding it takes
     about 7 bytes a pixel for a moment, and *Send every video as a clip* does
-    not apply to pictures, which a message shows as they are when they fit.
+    not apply to pictures. A picture under 10 MB that the room takes goes as it is (`chat::picture_goes_as_clip`), even where the room allows more.
     A file dropped on the window, or chosen, may be that large when the switch
     is on (`Refusal::of`, `stage_files`), a video's too.
     Other kinds
