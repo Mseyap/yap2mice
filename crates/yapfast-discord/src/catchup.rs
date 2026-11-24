@@ -43,8 +43,10 @@ use crate::{
 pub(crate) const START: Duration = Duration::from_secs(30);
 /// How often another pass begins while the session lasts, unless the last is
 /// still going. A pass that finds the log has what Discord says is newest
-/// asks for nothing, so it costs a read of each log's end.
-pub(crate) const REPEAT: Duration = Duration::from_secs(10 * 60);
+/// asks for nothing, and one that asked about a channel leaves it alone until
+/// Discord has a newer message there, so it costs a comparison of numbers; the
+/// pause between requests ([`PAUSE`]) is what limits the rate at Discord.
+pub(crate) const REPEAT: Duration = Duration::from_secs(60);
 /// Between one request and the next.
 const PAUSE: Duration = Duration::from_millis(1500);
 /// How many pages of a channel the log has lines of it asks for.
@@ -145,12 +147,21 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// Notes what happened, keeping the last [`LINES`] of it.
+/// Notes what happened, keeping the last [`LINES`] of it. The same thing
+/// again, as a pass that found nothing says after another, is the same line
+/// with the time it was last so.
 fn note(status: &mut Status, line: impl Into<String>) {
+    let line = line.into();
+    if let Some(last) = status.lines.last_mut()
+        && last.1 == line
+    {
+        last.0 = now_secs();
+        return;
+    }
     if status.lines.len() >= LINES {
         status.lines.remove(0);
     }
-    status.lines.push((now_secs(), line.into()));
+    status.lines.push((now_secs(), line));
 }
 
 /// A channel the log may have missed messages of.
@@ -192,10 +203,19 @@ impl Drop for Running {
 
 /// Starts reading `targets` after `wait`, DMs first and then the rest as
 /// they're given, unless the log doesn't catch up or has nothing to look at.
-/// What the last pass left in [`status`] is replaced.
+/// The counts of the last pass are replaced in [`status`]; the lines of what
+/// happened go on after it, unless this is the first, which `wait`s.
 pub(crate) fn start(api: Arc<Api>, targets: Vec<Target>, wait: Duration) -> Option<Running> {
     let mut status = lock();
-    *status = Status::default();
+    let kept = if wait.is_zero() {
+        std::mem::take(&mut status.lines)
+    } else {
+        Vec::new()
+    };
+    *status = Status {
+        lines: kept,
+        ..Status::default()
+    };
     if !msglog::catching_up() {
         note(
             &mut status,
@@ -212,16 +232,16 @@ pub(crate) fn start(api: Arc<Api>, targets: Vec<Target>, wait: Duration) -> Opti
     }
     status.state = State::Waiting;
     status.listed = targets.len();
-    let line = if wait.is_zero() {
-        format!("Checking again, with {} places listed.", targets.len())
-    } else {
-        format!(
-            "Starting in {} seconds, with {} places listed.",
-            wait.as_secs(),
-            targets.len()
-        )
-    };
-    note(&mut status, line);
+    if !wait.is_zero() {
+        note(
+            &mut status,
+            format!(
+                "Starting in {} seconds, with {} places listed.",
+                wait.as_secs(),
+                targets.len()
+            ),
+        );
+    }
     drop(status);
     Some(Running(tokio::spawn(run(api, targets, wait)).abort_handle()))
 }
@@ -231,7 +251,9 @@ async fn run(api: Arc<Api>, targets: Vec<Target>, wait: Duration) {
     {
         let mut status = lock();
         status.state = State::Running;
-        note(&mut status, "Started.");
+        if !wait.is_zero() {
+            note(&mut status, "Started.");
+        }
     }
     let (mut fresh, mut failed) = (0, 0);
     let mut stopped: Option<String> = None;
@@ -258,7 +280,12 @@ async fn run(api: Arc<Api>, targets: Vec<Target>, wait: Duration) {
         lock().checked += 1;
         let pages = match newest {
             // The log has the newest message already.
-            Some(newest) if newest >= target.last => continue,
+            Some(newest) if newest >= target.last => {
+                // The log only grows: until Discord has a newer message
+                // there is nothing to compare.
+                asked_through(&target.channel, target.last);
+                continue;
+            }
             Some(_) => PAGES,
             None if fresh < NEW_MOST => {
                 fresh += 1;
@@ -331,8 +358,8 @@ async fn run(api: Arc<Api>, targets: Vec<Target>, wait: Duration) {
                 &mut status,
                 format!(
                     "Done: {checked} places compared, {read} read, {logged} messages logged. \
-                     Checks again every {} minutes.",
-                    REPEAT.as_secs() / 60
+                     Checks again every {} seconds.",
+                    REPEAT.as_secs()
                 ),
             );
         }
@@ -407,6 +434,19 @@ mod tests {
         assert!(more(0, Some(1), PAGE));
         // A page of nothing.
         assert!(!more(0, None, 0));
+    }
+
+    #[test]
+    fn a_line_the_same_as_the_last_only_takes_its_time() {
+        let mut status = Status::default();
+        note(&mut status, "logged 3 messages");
+        note(&mut status, "Done: nothing new");
+        note(&mut status, "Done: nothing new");
+        note(&mut status, "Done: nothing new");
+        assert_eq!(status.lines.len(), 2, "what an earlier pass logged stays");
+        assert_eq!(status.lines[0].1, "logged 3 messages");
+        note(&mut status, "logged 3 messages");
+        assert_eq!(status.lines.len(), 3, "only the last line is compared");
     }
 
     #[test]

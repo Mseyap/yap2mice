@@ -1079,10 +1079,15 @@ Messages, each switch off until turned on (`yapfast-discord/src/logger.rs`;
   1.5 seconds under Discord's limits like any other, and it stops for the
   session after three failures in a row or a 429, and when the session ends or
   the switch or the log is turned off; the next pass tries again. A pass
-  repeats every 10 minutes while the session lasts (`Session::catch_up_again`,
+  repeats every minute while the session lasts (`Session::catch_up_again`,
   over the places and newest messages the session knows then; one still going
-  is left to finish), and each replaces what the last left in the Catch-up
-  tab. A channel a pass asked Discord about is left alone by the next unless
+  is left to finish). A pass's counts replace the last's in the Catch-up
+  tab, whose lines go on, a line the same as the last only taking its time
+  (`catchup::note`), so a pass that finds nothing doesn't push out what an
+  earlier one logged. The pause between requests, not how often a pass
+  begins, is what sets the rate at Discord: a pass that finds the log has
+  what each channel's newest message is, or already asked about it, sends
+  nothing. A channel a pass asked Discord about is left alone by the next unless
   Discord has a newer message there (`catchup::ASKED`, a channel id and a
   number each), so a message the log doesn't keep, a bot's with bots off, isn't
   asked for again and again; the next connection starts without it. A
