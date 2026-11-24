@@ -256,6 +256,7 @@ async fn connected_session(
     let catch_up = crate::catchup::start(
         shared.api.clone(),
         tracker.catch_up_targets(crate::msglog::selected),
+        crate::catchup::START,
     );
     let quiet = tracker.next_quiet(now_ms());
     let mut session = Session {
@@ -275,7 +276,8 @@ async fn connected_session(
         streams: StreamOpenings::new(),
         searches: MemberSearches::default(),
         previews: mpsc::unbounded_channel(),
-        _catch_up: catch_up,
+        catch_up,
+        catch_ups: Box::pin(tokio::time::sleep(crate::catchup::REPEAT)),
     };
     if let Err(error) = session.connect().await {
         return Ended::Failed(error);
@@ -323,8 +325,11 @@ struct Session<'a> {
     away_changes: Pin<Box<Sleep>>,
     /// Discord's answers when asked for message requests' latest messages.
     previews: (mpsc::UnboundedSender<Value>, mpsc::UnboundedReceiver<Value>),
-    /// The message log's catch-up, which ends with the session.
-    _catch_up: Option<crate::catchup::Running>,
+    /// The message log's catch-up, which ends with the session, and its
+    /// latest pass.
+    catch_up: Option<crate::catchup::Running>,
+    /// When the next pass of it begins.
+    catch_ups: Pin<Box<Sleep>>,
 }
 
 impl Session<'_> {
@@ -337,6 +342,26 @@ impl Session<'_> {
             .lists
             .connect(&self.tracker, &mut self.gateway)
             .await
+    }
+
+    /// Starts another pass of the message log's catch-up, over what the
+    /// session knows now, unless one is still going; the wait for the next
+    /// begins either way.
+    fn catch_up_again(&mut self) {
+        self.catch_ups
+            .as_mut()
+            .reset(Instant::now() + crate::catchup::REPEAT);
+        if crate::catchup::active() || !crate::msglog::catching_up() {
+            return;
+        }
+        // The last pass is over; ending it after the new one starts would
+        // mark the new one stopped.
+        self.catch_up = None;
+        self.catch_up = crate::catchup::start(
+            self.shared.api.clone(),
+            self.tracker.catch_up_targets(crate::msglog::selected),
+            std::time::Duration::ZERO,
+        );
     }
 
     async fn run(mut self, requests: &mut mpsc::UnboundedReceiver<Request>) -> Ended {
@@ -383,6 +408,10 @@ impl Session<'_> {
                     if self.tracker.put_previews(&found) {
                         self.publisher.changed();
                     }
+                    Ok(())
+                }
+                () = self.catch_ups.as_mut() => {
+                    self.catch_up_again();
                     Ok(())
                 }
                 () = self.acks.send_when_due(), if self.acks.waiting() => Ok(()),

@@ -1078,7 +1078,14 @@ Messages, each switch off until turned on (`yapfast-discord/src/logger.rs`;
   and the channel's place in the index is noted. One request goes about every
   1.5 seconds under Discord's limits like any other, and it stops for the
   session after three failures in a row or a 429, and when the session ends or
-  the switch or the log is turned off; the next connection tries again. A
+  the switch or the log is turned off; the next pass tries again. A pass
+  repeats every 10 minutes while the session lasts (`Session::catch_up_again`,
+  over the places and newest messages the session knows then; one still going
+  is left to finish), and each replaces what the last left in the Catch-up
+  tab. A channel a pass asked Discord about is left alone by the next unless
+  Discord has a newer message there (`catchup::ASKED`, a channel id and a
+  number each), so a message the log doesn't keep, a bot's with bots off, isn't
+  asked for again and again; the next connection starts without it. A
   message deleted while Yapfast was away has gone before it can be read, so
   only what is still there is logged. A file larger than the
   largest the settings allow for its kind, or when the folder switch is off,

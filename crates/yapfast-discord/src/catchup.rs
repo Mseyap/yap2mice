@@ -17,7 +17,9 @@
 //! It is slow on purpose: one request every [`PAUSE`], after [`START`], the
 //! DMs first and then the channels with the newest messages first, and it
 //! stops after [`FAILED_MOST`] failures in a row or Discord's first 429, to
-//! try again at the next connection. Discord's own limits ([`crate::limits`])
+//! try again at the next pass, which comes every [`REPEAT`] for as long as the
+//! connection lasts and leaves alone what an earlier one asked about unless
+//! Discord has a newer message there since. Discord's own limits ([`crate::limits`])
 //! apply to each request as to any. Nothing is held between channels: a
 //! channel's missed messages are held until they're written, then let go.
 //!
@@ -26,6 +28,7 @@
 //! through, and the last [`LINES`] things that happened.
 
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -38,7 +41,11 @@ use crate::{
 
 /// How long after connecting it starts, so what the window asks for first
 /// goes first.
-const START: Duration = Duration::from_secs(30);
+pub(crate) const START: Duration = Duration::from_secs(30);
+/// How often another pass begins while the session lasts, unless the last is
+/// still going. A pass that finds the log has what Discord says is newest
+/// asks for nothing, so it costs a read of each log's end.
+pub(crate) const REPEAT: Duration = Duration::from_secs(10 * 60);
 /// Between one request and the next.
 const PAUSE: Duration = Duration::from_millis(1500);
 /// How many pages of a channel the log has lines of it asks for.
@@ -94,9 +101,38 @@ static STATUS: Mutex<Status> = Mutex::new(Status {
     lines: Vec::new(),
 });
 
+/// For each channel a pass asked Discord about, the newest message Discord
+/// said it had then, so that the next pass leaves it alone unless something
+/// newer came: what it found may not have been logged (a bot's message, with
+/// bots off), and would otherwise be asked for again each time.
+static ASKED: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+fn asked(channel: &str) -> u64 {
+    let asked = ASKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    asked
+        .as_ref()
+        .and_then(|asked| asked.get(channel))
+        .copied()
+        .unwrap_or_default()
+}
+
+fn asked_through(channel: &str, last: u64) {
+    ASKED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(channel.to_owned(), last);
+}
+
 /// What the catch-up is doing now, or did last.
 pub fn status() -> Status {
     lock().clone()
+}
+
+/// Whether a pass is waiting to begin or reading, so another isn't started
+/// over it.
+pub(crate) fn active() -> bool {
+    matches!(lock().state, State::Waiting | State::Running)
 }
 
 fn lock() -> MutexGuard<'static, Status> {
@@ -155,9 +191,10 @@ impl Drop for Running {
     }
 }
 
-/// Starts reading `targets`, DMs first and then the rest as they're given,
-/// unless the log doesn't catch up or has nothing to look at.
-pub(crate) fn start(api: Arc<Api>, targets: Vec<Target>) -> Option<Running> {
+/// Starts reading `targets` after `wait`, DMs first and then the rest as
+/// they're given, unless the log doesn't catch up or has nothing to look at.
+/// What the last pass left in [`status`] is replaced.
+pub(crate) fn start(api: Arc<Api>, targets: Vec<Target>, wait: Duration) -> Option<Running> {
     let mut status = lock();
     *status = Status::default();
     if !msglog::catching_up() {
@@ -176,20 +213,22 @@ pub(crate) fn start(api: Arc<Api>, targets: Vec<Target>) -> Option<Running> {
     }
     status.state = State::Waiting;
     status.listed = targets.len();
-    note(
-        &mut status,
+    let line = if wait.is_zero() {
+        format!("Checking again, with {} places listed.", targets.len())
+    } else {
         format!(
             "Starting in {} seconds, with {} places listed.",
-            START.as_secs(),
+            wait.as_secs(),
             targets.len()
-        ),
-    );
+        )
+    };
+    note(&mut status, line);
     drop(status);
-    Some(Running(tokio::spawn(run(api, targets)).abort_handle()))
+    Some(Running(tokio::spawn(run(api, targets, wait)).abort_handle()))
 }
 
-async fn run(api: Arc<Api>, targets: Vec<Target>) {
-    tokio::time::sleep(START).await;
+async fn run(api: Arc<Api>, targets: Vec<Target>, wait: Duration) {
+    tokio::time::sleep(wait).await;
     {
         let mut status = lock();
         status.state = State::Running;
@@ -204,6 +243,10 @@ async fn run(api: Arc<Api>, targets: Vec<Target>) {
         }
         // The rules may have changed since the list was made.
         if !msglog::selected(target.guild.as_deref(), &target.channel) {
+            continue;
+        }
+        if asked(&target.channel) >= target.last {
+            lock().checked += 1;
             continue;
         }
         // Reading a log's end is cheap, but not thousands at once.
@@ -228,6 +271,7 @@ async fn run(api: Arc<Api>, targets: Vec<Target>) {
         match missed(&api, &target.channel, &place, newest.unwrap_or_default(), pages).await {
             Ok(messages) => {
                 failed = 0;
+                asked_through(&target.channel, target.last);
                 let count = messages.len();
                 {
                     let mut status = lock();
@@ -286,7 +330,11 @@ async fn run(api: Arc<Api>, targets: Vec<Target>) {
             status.state = State::Done;
             note(
                 &mut status,
-                format!("Done: {checked} places compared, {read} read, {logged} messages logged."),
+                format!(
+                    "Done: {checked} places compared, {read} read, {logged} messages logged. \
+                     Checks again every {} minutes.",
+                    REPEAT.as_secs() / 60
+                ),
             );
         }
     }
@@ -360,6 +408,14 @@ mod tests {
         assert!(more(0, Some(1), PAGE));
         // A page of nothing.
         assert!(!more(0, None, 0));
+    }
+
+    #[test]
+    fn a_channel_asked_about_waits_for_a_newer_message() {
+        assert_eq!(asked("990001"), 0);
+        asked_through("990001", 70);
+        assert!(asked("990001") >= 70, "left alone at the same newest message");
+        assert!(asked("990001") < 71, "asked again for a newer one");
     }
 
     #[test]
