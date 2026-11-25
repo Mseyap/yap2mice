@@ -301,7 +301,25 @@ pub(super) fn command(
                             }
                         }
                     };
-                    tokio::join!(effect_task, badges_task, note_task, frame_task);
+                    // Their presence there, which the member list knows only
+                    // for the rows it has loaded, as Discord's client asks.
+                    let presence_task = async {
+                        if let Some(found) = discord.member_presence(&guild, &user).await {
+                            let _ = events.send(Event::ProfilePresence {
+                                user: user.clone(),
+                                presence: discord::presence(found.presence),
+                                activity: found.activity,
+                                activities: found.activities,
+                            });
+                        }
+                    };
+                    tokio::join!(
+                        effect_task,
+                        badges_task,
+                        note_task,
+                        frame_task,
+                        presence_task
+                    );
                 });
             }
             (discord, _) => {
@@ -539,6 +557,27 @@ pub(super) fn command(
             }
             Err(why) => {
                 let _ = events.send(Event::ServerFiled(Err(why.into())));
+            }
+        }
+        return None;
+    }
+    if let Command::Discord(DiscordCommand::FavoriteChannel { room, favorite }) = command {
+        match discord {
+            Ok(discord) => {
+                let (discord, events) = (discord.clone(), events.clone());
+                tokio::spawn(async move {
+                    let result = match discord::parse_room(&room) {
+                        Some((_, channel)) => discord
+                            .favorite_channel(channel, favorite)
+                            .await
+                            .map_err(|error| error.to_string()),
+                        None => Err("Invalid Discord channel".into()),
+                    };
+                    let _ = events.send(Event::ChannelFavorited(result));
+                });
+            }
+            Err(why) => {
+                let _ = events.send(Event::ChannelFavorited(Err(why.into())));
             }
         }
         return None;

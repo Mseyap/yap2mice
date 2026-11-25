@@ -385,6 +385,9 @@ pub struct Snapshot {
     /// in [`Self::servers`], in the folder's order.
     #[serde(default)]
     pub folders: Vec<settings::Folder>,
+    /// Shared until the account's Favorites change, including empty updates.
+    #[serde(default)]
+    pub favorites: Arc<crate::favorites::Favorites>,
     /// DMs and group DMs, the latest conversation first. Each DM, and each
     /// list of people below, is shared between snapshots while it stays the
     /// same.
@@ -670,6 +673,15 @@ pub enum Live {
     FavoriteSounds(Vec<String>),
 }
 
+/// Someone's presence in a server, as [`Discord::member_presence`] asks for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MemberPresence {
+    pub presence: Presence,
+    /// Their custom status, else what they're doing, on one line.
+    pub activity: Option<String>,
+    pub activities: crate::activity::Activities,
+}
+
 /// What a call needs to open the voice connection Discord assigned.
 #[derive(Clone)]
 pub struct VoiceServer {
@@ -706,6 +718,7 @@ enum Request {
         reply: oneshot::Sender<Option<ServerListWrite>>,
     },
     RestoreServerList(ServerListWrite),
+    Favorites(String),
     /// A thread about to open, from its channel object, for the tracker to
     /// know and list: in place of the channel on screen, or beside it.
     OpenThread {
@@ -738,6 +751,12 @@ enum Request {
     View {
         guild: String,
         channel: Option<String>,
+    },
+    /// Asks for someone's presence in a server; `reply` hears it, or none.
+    Presence {
+        guild: String,
+        user: String,
+        reply: oneshot::Sender<Option<Value>>,
     },
     /// Asks for these members' server profiles; with `reply`, says when
     /// they arrived.
@@ -879,6 +898,7 @@ pub struct Discord {
     /// [`Self::change_status_settings`].
     status_writes: Arc<StatusWrites>,
     folder_writes: Arc<tokio::sync::Mutex<()>>,
+    favorite_writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// This account's changes to the settings' `status` on their way.
@@ -1052,6 +1072,7 @@ impl Discord {
             autocompletes: interactions::Autocompletes::default(),
             status_writes: Arc::default(),
             folder_writes: Arc::default(),
+            favorite_writes: Arc::default(),
         })
     }
 
@@ -1491,6 +1512,16 @@ impl Discord {
                 })
             })
             .collect()
+    }
+
+    /// A channel's newest `limit` messages, oldest first, to peek at: a
+    /// server's channel, or with [`PRIVATE`] a DM. It reads nothing, and
+    /// keeps nothing of them but their authors' names.
+    pub async fn peek(&self, guild: &str, channel: &str, limit: usize) -> Result<Vec<Message>> {
+        let values = self.api.newest(channel, limit).await?;
+        let mut messages = self.learn_authors(guild, &values).await;
+        messages.sort_by_key(Message::order);
+        Ok(messages)
     }
 
     /// A channel's pinned messages, the latest pinned first: a server's
@@ -2626,6 +2657,48 @@ impl Discord {
             move |current| settings::write_custom(current, custom.as_ref(), now_ms()),
             |now| Request::CustomStatus(now.custom.flatten()),
         )
+    }
+
+    /// Changes Discord's account-wide list. Serialize read/modify/write operations
+    /// so rapid edits in this client cannot replace one another. Publish only
+    /// after success; gateway updates also refresh this field on other clients.
+    pub async fn favorite_channel(&self, channel: &str, favorite: bool) -> Result<()> {
+        let _turn = self.favorite_writes.lock().await;
+        let id = channel.parse::<u64>().context("Invalid channel")?;
+        let kind = {
+            let snapshot = self.snapshots.borrow();
+            if let Some(dm) = snapshot.conversations.iter().find(|dm| dm.id == channel) {
+                if dm.request || dm.spam {
+                    bail!("Accept the message request first");
+                }
+                if dm.group { 3 } else { 1 }
+            } else {
+                snapshot
+                    .servers
+                    .iter()
+                    .flat_map(|server| server.channels())
+                    .find(|known| known.id == channel)
+                    .and_then(|known| known.channel_type)
+                    .filter(|kind| *kind != 4)
+                    .context("That channel is unavailable")? as u32
+            }
+        };
+        // Nitro (2) alone lifts the limit of three, in Discord's client.
+        let nitro = self
+            .snapshots
+            .borrow()
+            .account
+            .as_ref()
+            .is_some_and(|account| account.premium_type == 2);
+        let current = self.api.user_settings().await?;
+        if let Some(patch) = crate::favorites::change(&current, id, kind, favorite, nitro)? {
+            self.api.set_user_settings(&patch).await?;
+        }
+        // Reconcile with the server instead of installing a possibly stale
+        // local patch after a concurrent USER_SETTINGS_PROTO_UPDATE.
+        let current = self.api.user_settings().await?;
+        let _ = self.requests.send(Request::Favorites(current));
+        Ok(())
     }
 
     /// Moves a server beside or into the target, or moves a whole folder.
@@ -4132,6 +4205,31 @@ impl Discord {
 
     /// The RGB colour of a member's name in a server: their highest coloured
     /// role's, once their roles are known.
+    /// Someone's presence in server `guild`, as Discord's client asks for
+    /// it when it opens their profile there: the member list has it only for
+    /// the rows it has loaded, so a card opened from a message had no
+    /// status. Asked over the gateway with the member (Request Guild
+    /// Members with `presences`), waiting a while; none in a DM, or when
+    /// Discord doesn't say.
+    pub async fn member_presence(&self, guild: &str, user: &str) -> Option<MemberPresence> {
+        let guild = server(guild)?;
+        let (reply, answer) = oneshot::channel();
+        let _ = self.requests.send(Request::Presence {
+            guild: guild.into(),
+            user: user.into(),
+            reply,
+        });
+        let presence = tokio::time::timeout(SEARCH_TIMEOUT, answer)
+            .await
+            .ok()?
+            .ok()??;
+        Some(MemberPresence {
+            presence: Presence::parse(&presence),
+            activity: crate::member_list::activity(&presence["activities"]),
+            activities: crate::activity::activities(&presence["activities"]),
+        })
+    }
+
     pub fn color(&self, server: &Server, user: &str) -> Option<u32> {
         server.color(self.read_names().roles(&server.id, user))
     }
