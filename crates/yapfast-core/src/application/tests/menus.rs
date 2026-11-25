@@ -182,7 +182,7 @@ fn menus_offer_what_fits_their_conversation_or_server() {
         let mut app = discord_server();
         app.dispatch(Action::Navigate(Navigation::Server("discord:10".into())));
         app.dispatch(Action::SelectRoom(GENERAL.into()));
-        assert!(!app.person_choices("2").contains(&Apps), "no index yet");
+        assert!(!plain(app.person_choices("2")).contains(&Apps), "no index yet");
         let asked = app.dispatch(Action::AskAppCommands);
         assert!(asked.iter().any(|effect| matches!(effect,
             Effect::Backend(Command::Discord(DiscordCommand::CommandIndex { room })) if room == GENERAL)));
@@ -221,14 +221,14 @@ fn menus_offer_what_fits_their_conversation_or_server() {
         };
         assert_eq!(names(CommandTarget::Message), ["Save note"]);
         assert_eq!(names(CommandTarget::User), ["Note about"]);
-        let choices = app.person_choices("2");
+        let choices = plain(app.person_choices("2"));
         assert!(choices.contains(&Apps));
         // Before how this account stands with them, as Discord's has it.
         if let Some(befriend) = choices.iter().position(|choice| *choice == AddFriend) {
             assert!(choices.iter().position(|choice| *choice == Apps) < Some(befriend));
         }
         assert!(
-            !app.person_choices("@bob:matrix.org").contains(&Apps),
+            !plain(app.person_choices("@bob:matrix.org")).contains(&Apps),
             "not on Discord"
         );
 
@@ -340,12 +340,12 @@ fn someones_menu_blocks_and_unblocks_them_but_never_this_account() {
     app.apply(discord_event(snapshot(false)));
     // Away from any conversation, as a mutual friend's or a linked profile
     // opens: a friend, a stranger, and this account, which can't block itself.
-    assert_eq!(app.state.person_choices("2"), [Message, Block, CopyId]);
-    assert_eq!(app.state.person_choices("5"), [AddFriend, Block, CopyId]);
-    assert_eq!(app.state.person_choices("1"), [CopyId]);
+    assert_eq!(plain(app.state.person_choices("2")), [Message, Block, CopyId]);
+    assert_eq!(plain(app.state.person_choices("5")), [AddFriend, Block, CopyId]);
+    assert_eq!(plain(app.state.person_choices("1")), [CopyId]);
     app.apply(discord_event(snapshot(true)));
     assert_eq!(
-        app.state.person_choices("5"),
+        plain(app.state.person_choices("5")),
         [Unblock, CopyId],
         "no friend request to someone blocked"
     );
@@ -552,7 +552,7 @@ fn a_discord_dms_menu_manages_its_person_and_notifications() {
     app.dispatch(Action::Open(dm.into()));
     let mut in_dm = plain(app.state.menu_choices(dm));
     in_dm.retain(|choice| *choice != CopyLink);
-    assert_eq!(app.state.person_choices("2"), in_dm);
+    assert_eq!(plain(app.state.person_choices("2")), in_dm);
     app.apply(discord_event(snapshot(false, true, true, true)));
 
     // Pinning puts it first on this device, until it's unpinned or closed.
@@ -661,14 +661,14 @@ fn matrix_peoples_menus_offer_a_dm_but_not_to_this_account() {
     use MenuChoice::*;
     let mut app = connected();
     // In an open room, a Matrix ID is enough for a profile card.
-    assert_eq!(app.state.person_choices("@alice:test"), [Profile, CopyId]);
+    assert_eq!(plain(app.state.person_choices("@alice:test")), [Profile, CopyId]);
     // In their own DM, someone's menu is the DM's.
     assert_eq!(
-        app.state.person_choices("@dm:preview.local"),
+        plain(app.state.person_choices("@dm:preview.local")),
         [Profile, Pin, CopyId]
     );
     assert_eq!(
-        app.state.person_choices("@bob:test"),
+        plain(app.state.person_choices("@bob:test")),
         [Profile, Message, CopyId]
     );
     // An existing DM opens; a new one starts.
