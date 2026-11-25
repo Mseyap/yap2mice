@@ -580,7 +580,7 @@ fn leaving_a_group_dm_asks_first_and_may_tell_no_one() {
     let group = "discord:@me:31".to_owned();
     // After muting, as in Discord's menu; a one-to-one DM closes instead.
     assert_eq!(
-        app.state.menu_choices(&group),
+        plain(app.state.menu_choices(&group)),
         [Pin, AddFavorite, Call, Mute, LeaveGroup, CopyLink, CopyId]
     );
     assert!(
@@ -646,7 +646,7 @@ fn leaving_a_group_dm_asks_first_and_may_tell_no_one() {
     // Discord takes it only while connected.
     let mut app = discord_dms(vec![]);
     app.state.discord_online = false;
-    assert!(!app.state.menu_choices(&group).contains(&LeaveGroup));
+    assert!(!plain(app.state.menu_choices(&group)).contains(&LeaveGroup));
 }
 
 #[test]

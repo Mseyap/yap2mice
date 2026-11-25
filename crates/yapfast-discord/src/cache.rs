@@ -1451,6 +1451,7 @@ mod tests {
         assert!(!legacy.exists());
         // A channel kept before Yapfast encrypted them goes.
         let earlier = messages_directory().unwrap().join("41.json");
+        std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
         std::fs::write(&earlier, br#"{"login":"","messages":[]}"#).unwrap();
         unsealed(
             std::iter::empty(),

@@ -6,6 +6,17 @@ use crate::{chat::RoomIndex, sounds::Sound};
 #[cfg(feature = "discord")]
 use yapfast_discord::marked::{ChannelMarks, MarkedServer, ServerMarks};
 
+/// What a menu offers apart from the message log's entries, which the menus'
+/// tests were written without: a server or a channel's "Log place" and "Open
+/// server log" show once a Discord account is linked.
+#[cfg(feature = "discord")]
+fn plain(choices: Vec<MenuChoice>) -> Vec<MenuChoice> {
+    choices
+        .into_iter()
+        .filter(|choice| !matches!(choice, MenuChoice::LogPlace | MenuChoice::OpenServerLog))
+        .collect()
+}
+
 #[cfg(feature = "discord")]
 fn discord_event(snapshot: yapfast_discord::service::Snapshot) -> Event {
     Event::Discord(Arc::new(snapshot))

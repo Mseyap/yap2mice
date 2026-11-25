@@ -259,7 +259,7 @@ fn server_channels_and_categories_offer_their_notifications() {
     let app = discord_server();
     let notifying = [MenuChoice::ChannelMute, MenuChoice::ChannelNotifications];
     let offers = |id: &str| {
-        let choices = app.state.menu_choices(id);
+        let choices = plain(app.state.menu_choices(id));
         notifying.iter().all(|choice| choices.contains(choice))
     };
     assert!(offers("discord:10:11"));
@@ -269,12 +269,12 @@ fn server_channels_and_categories_offer_their_notifications() {
     );
     assert!(!offers("discord:10:14"), "a voice channel");
     assert_eq!(
-        app.state.menu_choices("discord:10:4"),
+        plain(app.state.menu_choices("discord:10:4")),
         notifying,
         "a category, by the room id its heading's menu names"
     );
     assert!(!offers("discord:10"), "the server");
-    assert!(app.state.menu_choices("discord:20:4").is_empty(), "unknown");
+    assert!(plain(app.state.menu_choices("discord:20:4")).is_empty(), "unknown");
     assert_eq!(
         app.category_of("discord:10:11").as_deref(),
         Some("discord:10:4")
@@ -431,7 +431,7 @@ fn a_discord_servers_menu_and_header_offer_its_notifications() {
     use MenuChoice::*;
     let mut app = discord_server();
     assert_eq!(
-        app.menu_choices("discord:10"),
+        plain(app.menu_choices("discord:10")),
         [
             MarkRead,
             MuteServer,
@@ -446,7 +446,7 @@ fn a_discord_servers_menu_and_header_offer_its_notifications() {
         ]
     );
     assert_eq!(
-        app.header_choices("discord:10"),
+        plain(app.header_choices("discord:10")),
         [
             ServerSettings,
             ServerNotifications,
@@ -457,9 +457,9 @@ fn a_discord_servers_menu_and_header_offer_its_notifications() {
         ],
         "the header's dropdown lists the menu's choices in its own order"
     );
-    assert!(app.header_choices("discord:10:11").is_empty());
+    assert!(plain(app.header_choices("discord:10:11")).is_empty());
     assert_eq!(
-        app.state.menu_choices("discord:10:11"),
+        plain(app.state.menu_choices("discord:10:11")),
         [
             AddFavorite,
             ChannelMute,
@@ -469,7 +469,7 @@ fn a_discord_servers_menu_and_header_offer_its_notifications() {
         ]
     );
     assert_eq!(
-        app.menu_choices("discord:10:11"),
+        plain(app.menu_choices("discord:10:11")),
         [
             AddFavorite,
             PinChannel,
@@ -493,16 +493,16 @@ fn a_discord_servers_menu_and_header_offer_its_notifications() {
         };
         marks.notifications = Arc::new(settings);
     });
-    assert_eq!(app.menu_choices("discord:10")[1], UnmuteServer);
+    assert_eq!(plain(app.menu_choices("discord:10"))[1], UnmuteServer);
 
     // Discord takes no changes while it's away, so they aren't offered.
     app.apply(discord_event(yapfast_discord::service::Snapshot {
         status: yapfast_discord::service::Status::Connecting,
         ..yapfast_discord::service::Snapshot::clone(app.discord.as_ref().unwrap())
     }));
-    assert_eq!(app.menu_choices("discord:10"), [MarkRead, CopyLink, CopyId]);
+    assert_eq!(plain(app.menu_choices("discord:10")), [MarkRead, CopyLink, CopyId]);
     assert_eq!(
-        app.header_choices("discord:10"),
+        plain(app.header_choices("discord:10")),
         [CopyId],
         "the header's dropdown keeps Copy Server ID, which changes nothing"
     );
@@ -523,7 +523,7 @@ fn a_discord_category_has_a_menu_that_marks_its_channels_read() {
     assert_eq!(app.category_of("discord:10:4"), None);
     // #memes mentions her; the header's notification choices sit between.
     assert_eq!(
-        app.menu_choices("discord:10:4"),
+        plain(app.menu_choices("discord:10:4")),
         [
             MarkRead,
             ChannelMute,
@@ -542,7 +542,7 @@ fn a_discord_category_has_a_menu_that_marks_its_channels_read() {
         }
     });
     assert_eq!(
-        app.menu_choices("discord:10:4"),
+        plain(app.menu_choices("discord:10:4")),
         [ChannelMute, ChannelNotifications, EditChannel, CopyId]
     );
     assert!(
@@ -558,7 +558,7 @@ fn discord_invites_go_to_a_channel_this_account_may_invite_to() {
     use yapfast_discord::ready::permission;
     let mut app = discord_server();
     assert!(
-        !app.menu_choices("discord:10").contains(&Invite),
+        !plain(app.menu_choices("discord:10")).contains(&Invite),
         "nobody may"
     );
     assert!(
@@ -574,10 +574,10 @@ fn discord_invites_go_to_a_channel_this_account_may_invite_to() {
                                             "permissions": bits.to_string()}),
         );
     });
-    assert_eq!(app.menu_choices("discord:10")[1], Invite);
-    assert_eq!(app.header_choices("discord:10")[0], Invite);
+    assert_eq!(plain(app.menu_choices("discord:10"))[1], Invite);
+    assert_eq!(plain(app.header_choices("discord:10"))[0], Invite);
     assert_eq!(
-        app.menu_choices("discord:10:11"),
+        plain(app.menu_choices("discord:10:11")),
         [
             AddFavorite,
             Invite,
@@ -592,7 +592,7 @@ fn discord_invites_go_to_a_channel_this_account_may_invite_to() {
         "inviting to a channel comes before pinning it and its link"
     );
     assert!(
-        !app.menu_choices("discord:10:4").contains(&Invite),
+        !plain(app.menu_choices("discord:10:4")).contains(&Invite),
         "a category"
     );
 
@@ -732,8 +732,8 @@ fn leaving_a_discord_server_asks_first_and_is_not_for_its_owner() {
     // Its owner may not; Discord asks them to hand it on or delete it.
     let mut app = discord_server();
     change_server(&mut app, |known| known.owner_id = Some("1".into()));
-    assert!(!app.menu_choices("discord:10").contains(&LeaveServer));
-    assert!(!app.header_choices("discord:10").contains(&LeaveServer));
+    assert!(!plain(app.menu_choices("discord:10")).contains(&LeaveServer));
+    assert!(!plain(app.header_choices("discord:10")).contains(&LeaveServer));
     assert!(
         app.dispatch(Action::AskLeaveServer("discord:10".into()))
             .is_empty()

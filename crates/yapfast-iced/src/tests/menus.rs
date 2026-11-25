@@ -129,6 +129,9 @@ fn a_servers_menu_shows_and_changes_its_notifications() {
             "Hide muted channels",
             "Edit server profile",
             "Leave server",
+            // The message log's, once an account is linked.
+            "Don't log this server",
+            "Open logs for server",
             "Copy link",
         ]
     );

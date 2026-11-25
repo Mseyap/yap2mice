@@ -9,7 +9,7 @@ fn server_channels_pin_to_the_top_as_discords_client_pins_them() {
     use yapfast_discord::notifications::Override;
     let mut app = discord_server();
     assert_eq!(
-        app.menu_choices("discord:10:11"),
+        plain(app.menu_choices("discord:10:11")),
         [
             AddFavorite,
             PinChannel,
@@ -23,11 +23,11 @@ fn server_channels_pin_to_the_top_as_discords_client_pins_them() {
         "pinning comes before the link, and notifications after"
     );
     assert!(
-        app.menu_choices("discord:10:14").contains(&PinChannel),
+        plain(app.menu_choices("discord:10:14")).contains(&PinChannel),
         "a voice channel"
     );
     assert!(
-        !app.menu_choices("discord:10:4").contains(&PinChannel),
+        !plain(app.menu_choices("discord:10:4")).contains(&PinChannel),
         "a category"
     );
     assert!(
@@ -74,7 +74,7 @@ fn server_channels_pin_to_the_top_as_discords_client_pins_them() {
         app.state.servers[0].pinned,
         ["discord:10:12", "discord:10:13", "discord:10:14"]
     );
-    assert!(app.menu_choices("discord:10:13").contains(&UnpinChannel));
+    assert!(plain(app.menu_choices("discord:10:13")).contains(&UnpinChannel));
     assert_eq!(pin(&mut app, "discord:10:13", false), 4096);
     assert_eq!(
         pin(&mut app, "discord:10:12", false),
@@ -143,7 +143,7 @@ fn a_community_server_lists_only_the_channels_followed_as_discords_client_does()
         app.server_notifications("discord:10").unwrap().show_all,
         None
     );
-    assert!(!app.menu_choices("discord:10").contains(&ShowAllChannels));
+    assert!(!plain(app.menu_choices("discord:10")).contains(&ShowAllChannels));
 
     // A Community server shows every channel until told otherwise.
     settings(&mut app, 0, &[]);
@@ -152,10 +152,10 @@ fn a_community_server_lists_only_the_channels_followed_as_discords_client_does()
         app.server_notifications("discord:10").unwrap().show_all,
         Some(true)
     );
-    let choices = app.menu_choices("discord:10");
+    let choices = plain(app.menu_choices("discord:10"));
     let at = choices.iter().position(|choice| *choice == ShowAllChannels);
     assert_eq!(at.map(|at| choices[at + 1]), Some(HideMuted));
-    assert!(app.header_choices("discord:10").contains(&ShowAllChannels));
+    assert!(plain(app.header_choices("discord:10")).contains(&ShowAllChannels));
     assert_eq!(
         follow(&mut app, "discord:10:11", true),
         None,
@@ -184,7 +184,7 @@ fn a_community_server_lists_only_the_channels_followed_as_discords_client_does()
         "the open one stays"
     );
     assert_eq!(
-        app.menu_choices("discord:10:11"),
+        plain(app.menu_choices("discord:10:11")),
         [
             AddFavorite,
             PinChannel,
@@ -198,15 +198,15 @@ fn a_community_server_lists_only_the_channels_followed_as_discords_client_does()
         "after pinning, before the link"
     );
     assert!(
-        app.menu_choices("discord:10:12")
+        plain(app.menu_choices("discord:10:12"))
             .contains(&AddToChannelList)
     );
     assert_eq!(
-        app.menu_choices("discord:10:4").first(),
+        plain(app.menu_choices("discord:10:4")).first(),
         Some(&MarkRead),
         "#memes is unread"
     );
-    assert_eq!(app.menu_choices("discord:10:4")[1], AddToChannelList);
+    assert_eq!(plain(app.menu_choices("discord:10:4"))[1], AddToChannelList);
     assert_eq!(follow(&mut app, "discord:10:12", true), Some(4096));
     assert_eq!(follow(&mut app, "discord:10:11", false), Some(0));
     assert_eq!(follow(&mut app, "discord:10:11", true), None, "followed");
@@ -231,11 +231,11 @@ fn a_community_server_lists_only_the_channels_followed_as_discords_client_does()
     settings(&mut app, 16384, &[("11", 0), ("4", 4096)]);
     assert_eq!(listed(&app), ["general", "news", "memes", "Lounge"]);
     assert!(
-        app.menu_choices("discord:10:12")
+        plain(app.menu_choices("discord:10:12"))
             .contains(&UnfollowCategory)
     );
     assert!(
-        app.menu_choices("discord:10:4")
+        plain(app.menu_choices("discord:10:4"))
             .contains(&RemoveFromChannelList)
     );
     assert_eq!(follow(&mut app, "discord:10:4", false), Some(0));
@@ -373,7 +373,7 @@ fn discord_channels_and_categories_are_made_changed_and_deleted_from_their_menus
     use yapfast_discord::ready::permission;
     let mut app = discord_server();
     assert!(
-        !app.menu_choices("discord:10").contains(&CreateChannel),
+        !plain(app.menu_choices("discord:10")).contains(&CreateChannel),
         "nobody may manage channels"
     );
     assert!(
@@ -403,11 +403,11 @@ fn discord_channels_and_categories_are_made_changed_and_deleted_from_their_menus
     );
     assert!(!app.may_create_channel(""));
     assert_eq!(
-        app.menu_choices("discord:10")[6..],
+        plain(app.menu_choices("discord:10"))[6..],
         [CreateChannel, CreateCategory, LeaveServer, CopyLink, CopyId]
     );
     assert_eq!(
-        app.header_choices("discord:10"),
+        plain(app.header_choices("discord:10")),
         [
             ServerSettings,
             CreateChannel,
@@ -420,7 +420,7 @@ fn discord_channels_and_categories_are_made_changed_and_deleted_from_their_menus
         ]
     );
     assert_eq!(
-        app.menu_choices("discord:10:11"),
+        plain(app.menu_choices("discord:10:11")),
         [
             AddFavorite,
             PinChannel,
@@ -435,7 +435,7 @@ fn discord_channels_and_categories_are_made_changed_and_deleted_from_their_menus
         ]
     );
     assert_eq!(
-        app.menu_choices("discord:10:4"),
+        plain(app.menu_choices("discord:10:4")),
         [
             MarkRead,
             ChannelMute,
@@ -630,5 +630,5 @@ fn discord_channels_and_categories_are_made_changed_and_deleted_from_their_menus
         status: yapfast_discord::service::Status::Connecting,
         ..yapfast_discord::service::Snapshot::clone(app.discord.as_ref().unwrap())
     }));
-    assert!(!app.menu_choices("discord:10:11").contains(&EditChannel));
+    assert!(!plain(app.menu_choices("discord:10:11")).contains(&EditChannel));
 }

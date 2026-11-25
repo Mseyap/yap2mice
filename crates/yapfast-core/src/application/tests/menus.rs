@@ -27,7 +27,7 @@ fn a_folder_marks_its_servers_read() {
     }));
     // Offered, greyed in the menu as Discord's is, and marking nothing.
     assert_eq!(
-        app.state.menu_choices("discord-folder:7"),
+        plain(app.state.menu_choices("discord-folder:7")),
         [MenuChoice::MarkRead]
     );
     assert!(
@@ -90,7 +90,7 @@ fn a_folder_changes_its_servers_notifications_in_one_command() {
     assert!(ask(&mut app).is_empty(), "Discord isn't connected");
     // Without each server's settings, the menu leaves the folder's out.
     assert!(
-        !app.menu_choices("discord-folder:7")
+        !plain(app.menu_choices("discord-folder:7"))
             .contains(&MenuChoice::MuteFolder)
     );
     app.state.discord_online = true;
@@ -125,22 +125,22 @@ fn menus_offer_what_fits_their_conversation_or_server() {
     let servers = owned(&app.state.servers);
     app.apply(Event::Rooms(RoomIndex { rooms, servers }));
     assert_eq!(
-        app.state.menu_choices("dm"),
+        plain(app.state.menu_choices("dm")),
         [Profile, Pin, CopyLink, CopyId]
     );
     assert_eq!(
-        app.state.menu_choices("general"),
+        plain(app.state.menu_choices("general")),
         [MarkRead, CopyLink, CopyId]
     );
     assert_eq!(
-        app.state.menu_choices("lounge"),
+        plain(app.state.menu_choices("lounge")),
         [JoinVoice, CopyLink, CopyId]
     );
     assert_eq!(
-        app.state.menu_choices("friends"),
+        plain(app.state.menu_choices("friends")),
         [MarkRead, CopyLink, CopyId]
     );
-    assert!(app.state.menu_choices("gone").is_empty());
+    assert!(plain(app.state.menu_choices("gone")).is_empty());
 
     let marked = |effects: Vec<Effect>| -> Vec<String> {
         effects
@@ -168,10 +168,10 @@ fn menus_offer_what_fits_their_conversation_or_server() {
     // The preview's rooms are on no network, and its calls join at once.
     let mut app = Application::default();
     app.dispatch(Action::Preview);
-    assert_eq!(app.state.menu_choices("lounge"), [JoinVoice]);
-    assert!(app.state.menu_choices("friends").is_empty());
+    assert_eq!(plain(app.state.menu_choices("lounge")), [JoinVoice]);
+    assert!(plain(app.state.menu_choices("friends")).is_empty());
     app.dispatch(Action::RequestJoinVoice("lounge".into()));
-    assert!(app.state.menu_choices("lounge").is_empty(), "already in it");
+    assert!(plain(app.state.menu_choices("lounge")).is_empty(), "already in it");
 
     // A Discord channel's people and messages offer its apps' user and
     // message commands under Apps, once a menu opening asked for its index.
@@ -505,7 +505,7 @@ fn a_discord_dms_menu_manages_its_person_and_notifications() {
     app.apply(discord_event(snapshot(true, false, false, false)));
     let dm = "discord:@me:30";
     assert_eq!(
-        app.state.menu_choices(dm),
+        plain(app.state.menu_choices(dm)),
         [
             Profile,
             Pin,
@@ -524,12 +524,12 @@ fn a_discord_dms_menu_manages_its_person_and_notifications() {
     );
     // A group has no one person to manage.
     assert_eq!(
-        app.state.menu_choices("discord:@me:31"),
+        plain(app.state.menu_choices("discord:@me:31")),
         [Pin, AddFavorite, Call, Mute, LeaveGroup, CopyLink, CopyId]
     );
     app.apply(discord_event(snapshot(false, true, true, true)));
     assert_eq!(
-        app.state.menu_choices(dm),
+        plain(app.state.menu_choices(dm)),
         [
             Profile,
             Pin,
@@ -546,11 +546,11 @@ fn a_discord_dms_menu_manages_its_person_and_notifications() {
         "no nickname nor unfriending for someone who isn't a friend, nor a request to someone blocked"
     );
     app.apply(discord_event(snapshot(false, false, false, false)));
-    assert!(app.state.menu_choices(dm).contains(&AddFriend));
+    assert!(plain(app.state.menu_choices(dm)).contains(&AddFriend));
     // In the DM, its person's menu, as their avatar or name opens it, is the
     // DM's, less what's about the conversation in the list.
     app.dispatch(Action::Open(dm.into()));
-    let mut in_dm = app.state.menu_choices(dm);
+    let mut in_dm = plain(app.state.menu_choices(dm));
     in_dm.retain(|choice| *choice != CopyLink);
     assert_eq!(app.state.person_choices("2"), in_dm);
     app.apply(discord_event(snapshot(false, true, true, true)));
@@ -561,7 +561,7 @@ fn a_discord_dms_menu_manages_its_person_and_notifications() {
         pinned: true,
     });
     assert_eq!(app.state.pinned, [dm]);
-    assert_eq!(app.state.menu_choices(dm)[1], Unpin);
+    assert_eq!(plain(app.state.menu_choices(dm))[1], Unpin);
     assert!(matches!(
         app.dispatch(Action::CloseDm(dm.into())).as_slice(),
         [Effect::Backend(Command::Discord(DiscordCommand::CloseDm { room }))] if room == dm
@@ -705,7 +705,7 @@ fn channel_favorites_navigate_without_crossing_to_the_source_server() {
     assert_eq!(app.state.navigation, Navigation::Favorites);
     assert_eq!(app.state.selected.as_deref(), Some("discord:10:43"));
     // Taking it off comes near the end, as in Discord's menus.
-    assert!(app.state.menu_choices("discord:10:43").ends_with(&[
+    assert!(plain(app.state.menu_choices("discord:10:43")).ends_with(&[
         MenuChoice::RemoveFavorite,
         MenuChoice::CopyLink,
         MenuChoice::CopyId
