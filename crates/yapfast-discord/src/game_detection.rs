@@ -48,7 +48,7 @@ pub(crate) fn start(api: Arc<Api>, rescan: Arc<Notify>) -> watch::Receiver<Optio
             return;
         }
         let (games, blocked) = (custom_games::subscribe(), custom_games::subscribe_blocked());
-        if let Err(error) = run(api, custom, &shown, games, rescan, blocked).await {
+        if let Err(error) = run(api, custom, &shown, games, blocked, rescan).await {
             tracing::warn!(%error, "automatic game detection stopped");
         }
         custom_games::set_detected(Vec::new());
@@ -62,8 +62,8 @@ async fn run(
     custom: Option<PathBuf>,
     shown: &watch::Sender<Option<Arc<Value>>>,
     mut custom_games: watch::Receiver<Vec<custom_games::CustomGame>>,
-    rescan: Arc<Notify>,
     mut blocked_games: watch::Receiver<Vec<String>>,
+    rescan: Arc<Notify>,
 ) -> Result<()> {
     let cache = std::env::var_os("YAPFAST_DISCORD_GAMES_CACHE")
         .map(PathBuf::from)

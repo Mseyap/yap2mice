@@ -66,9 +66,12 @@ attachments and links, each file encrypted with XChaCha20-Poly1305
 (`crates/yapfast-discord/src/cache/sealed.rs`). The names of the profiles'
 files carry user ids. Avatars, emoji and other
 pictures public on Discord's CDN are kept plain, as is the video playing,
-deleted once it stops. Unlinking deletes the files and the key. The recent
-messages are not among them: `MsgLogDataCache/` keeps them as plain files,
-beside `MsgLogData`, tied to no login or key, so a lost token or an unlink
+deleted once it stops. Unlinking deletes the files and the key. With several
+Discord accounts linked, each has its own entry in the credential store, and
+the files belong to the account in use: switching accounts empties them for the
+next, as another login's files read as empty. The recent messages are not
+among them: `MsgLogDataCache/` keeps them as plain files, beside `MsgLogData`,
+tied to no login or key, so a lost token, a switch of account or an unlink
 leaves them; their names carry channel ids.
 
 Writes use a private temporary file, flush its contents and replace the prior
