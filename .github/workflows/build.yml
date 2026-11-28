@@ -14,7 +14,7 @@ name: Build
 on:
   workflow_dispatch:
   push:
-    branches: [msx12]
+    branches: [msx12-final-test]
 
 permissions:
   contents: read
@@ -109,3 +109,23 @@ jobs:
             target/dist/linux/Yapfast-*.AppImage.zsync
           if-no-files-found: error
           compression-level: 0
+
+  # Temporary: the lib tests of the three crates, with failures as an annotation.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ github.token }}
+      - run: nix develop path:./nix --command cargo test --profile fast --no-fail-fast -p yapfast-core -p yapfast-discord -p yapfast-iced --lib > test.log 2>&1
+      - name: Failures
+        if: failure()
+        run: |
+          s=$(grep -E '^error|^warning: unused|panicked at|^---- |FAILED|^test result|-->' test.log | head -80)
+          s="${s//'%'/'%25'}"; s="${s//$'\n'/'%0A'}"; s="${s//$'\r'/'%0D'}"
+          echo "::error title=test failures::$s"
