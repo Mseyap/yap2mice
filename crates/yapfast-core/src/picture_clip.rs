@@ -113,7 +113,7 @@ pub fn picture_clip(path: &Path) -> Result<Vec<u8>, String> {
         FPS,
         kbps(size, animated),
         Effort::High,
-        false,
+        None,
     )
     .map_err(|error| error.to_string())?;
     let mut samples: Vec<Sample> = Vec::new();
