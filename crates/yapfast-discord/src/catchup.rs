@@ -20,7 +20,10 @@
 //! connection lasts and leaves alone what an earlier one asked about unless
 //! Discord has a newer message there since. Discord's own limits ([`crate::limits`])
 //! apply to each request as to any. Nothing is held between channels: a
-//! channel's missed messages are held until they're written, then let go.
+//! channel's missed messages are held until they're written, then let go,
+//! but for those with a picture, GIF or video to keep, which stay until the
+//! log has downloaded it ([`msglog::backfill_with_media`], with the media
+//! switch on; one file at a time or two, apart from Discord's API limits).
 //!
 //! What it is doing is kept in [`status`], for the Catch-up tab of the
 //! message log's window: the place it is reading now, how many it has gone
@@ -319,7 +322,12 @@ async fn run(api: Arc<Api>, targets: Vec<Target>, wait: Duration) {
                         Some((server.to_string(), target.name.clone()))
                     });
                 }
-                msglog::backfill(target.guild.as_deref(), &target.channel, messages);
+                msglog::backfill_with_media(
+                    &api,
+                    target.guild.as_deref(),
+                    &target.channel,
+                    messages,
+                );
             }
             Err(error) => {
                 tracing::debug!(%error, channel = %target.channel, "could not read a channel's missed messages");

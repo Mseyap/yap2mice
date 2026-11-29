@@ -1136,7 +1136,11 @@ Messages, each switch off until turned on (`yapfast-discord/src/logger.rs`;
   open one, and holds nothing in memory: `messages/{channel}.jsonl` has a
   line for each message that came, edit and deletion, and `media/images`,
   `media/gifs` and `media/videos` hold the pictures, GIFs and videos
-  attached, as `{channel}/{message}-{n}-{name}`. A file the CDN answers 403,
+  attached or linked on their own, as `{channel}/{message}-{n}-{name}`. A
+  linked picture is an embed that Discord adds in an update after the message
+  came, so an update with a file not saved yet downloads it and writes a `p`
+  line (the message's files and cards as they are, no edit) that the log
+  window shows it by. A file the CDN answers 403,
   404 or 410 for, as an old link or one whose signature ran out, is asked for
   again from `media.discordapp.net` at the same path, with the signature and
   then without (`Api::fetch_file`, for every attachment download, a video's
@@ -1145,7 +1149,9 @@ Messages, each switch off until turned on (`yapfast-discord/src/logger.rs`;
   line of (`msglog::backfill`, on a thread of its own, reading the channel's
   file for the ids it holds; no files are saved for these, which only
   arriving messages get), so a message posted while Yapfast was closed can be
-  found when it is deleted later. A kept message that a reopened channel's
+  found when it is deleted later. The catch-up's pages are the exception
+  (`msglog::backfill_with_media`): with the media switch on it downloads the
+  files of the messages it wrote down, as arriving ones' are. A kept message that a reopened channel's
   latest page lacks was deleted while Yapfast wasn't following the channel:
   with *Keep deleted messages* on it stays, marked deleted, and the log gets
   its line and a deletion (`msglog::lost`), where it was dropped before; the

@@ -20,6 +20,12 @@
 //! [`logged`] folds a channel's lines into the messages that were deleted or
 //! edited, which the channel shows again; see [`crate::logger`]. Each kind of
 //! file has the largest size one may be, [`Options`].
+//!
+//! A picture, GIF or video linked on its own is kept like an attached one:
+//! Discord makes it an embed, which comes after the message in an update, so
+//! the update's pictures are downloaded and written down with a line of their
+//! own (`p`), no edit. Messages the catch-up first logs have theirs
+//! downloaded as it logs them ([`backfill_with_media`]).
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -512,6 +518,10 @@ enum Entry {
     /// A message whose words changed, as it is now.
     #[serde(rename = "e")]
     Edited { m: Message },
+    /// A message whose pictures came after it, as a linked picture's embed
+    /// does: its files and cards as they are now, its words left be.
+    #[serde(rename = "p")]
+    Pictured { m: Message },
     /// A message that was deleted, in a purge when `bulk`.
     #[serde(rename = "d")]
     Deleted {
@@ -584,19 +594,36 @@ pub fn message(api: &Arc<Api>, guild: Option<&str>, message: Message, update: bo
         return;
     }
     // An update that leaves the words be, as one that adds a link's embed, is
-    // no edit.
-    if update && !(message.edited && !message.content.is_empty()) {
+    // no edit; its pictures still count, which a message linking one has only
+    // once Discord has made the embed.
+    let words = !update || (message.edited && !message.content.is_empty());
+    let files = MEDIA.load(Ordering::Relaxed) && keeps_files(&message);
+    if !words && !files {
         return;
     }
     let api = api.clone();
     tokio::spawn(async move {
-        let line = serde_json::json!({"t": if update { "e" } else { "c" }, "m": &message});
         let channel = message.channel_id.clone();
-        let _ = tokio::task::spawn_blocking(move || append(&channel, &[line.to_string()])).await;
-        if !update && MEDIA.load(Ordering::Relaxed) {
-            media(&api, &message).await;
+        if words {
+            let line = serde_json::json!({"t": if update { "e" } else { "c" }, "m": &message});
+            let channel = channel.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || append(&channel, &[line.to_string()])).await;
+        }
+        // Saved only now, the pictures of a message whose line is already
+        // there are written down: the log window shows files by the message.
+        if files && media(&api, &message).await && !words {
+            let line = serde_json::json!({"t": "p", "m": &message});
+            let _ =
+                tokio::task::spawn_blocking(move || append(&channel, &[line.to_string()])).await;
         }
     });
+}
+
+/// Whether the log keeps a file of `message`: it has a picture, GIF or video
+/// of the kinds [`kind`] takes, attached or linked on its own.
+fn keeps_files(message: &Message) -> bool {
+    message.attachments.iter().any(|file| kind(file).is_some())
 }
 
 /// Logs deleted messages of `channel`, in `guild` if it's in one, `bulk` for
@@ -619,10 +646,34 @@ pub fn deleted(guild: Option<&str>, channel: &str, ids: Vec<String>, bulk: bool)
 /// for when they were posted while Yapfast was closed or before it logged, so
 /// a deletion that comes later finds what they said. Those it has a line for
 /// are left. No files are saved for them: the log's pictures are those it
-/// downloaded as the messages arrived. It reads the channel's file and runs
-/// on a thread of its own.
+/// downloaded as the messages arrived, or [`backfill_with_media`] did. It
+/// reads the channel's file and runs on a thread of its own.
 pub fn backfill(guild: Option<&str>, channel: &str, messages: Vec<Message>) {
     log_history(guild, channel, messages, false);
+}
+
+/// [`backfill`], and with the media switch on, downloads the pictures, GIFs
+/// and videos of the messages it wrote down: what came while nobody had the
+/// channel open is kept as what came while they did. Only those with such a
+/// file are held until they're saved.
+pub fn backfill_with_media(
+    api: &Arc<Api>,
+    guild: Option<&str>,
+    channel: &str,
+    messages: Vec<Message>,
+) {
+    if !logging() || messages.is_empty() || !wants(guild, channel) {
+        return;
+    }
+    let (api, channel) = (api.clone(), channel.to_owned());
+    tokio::spawn(async move {
+        let fresh = tokio::task::spawn_blocking(move || log_history_now(&channel, messages, false))
+            .await
+            .unwrap_or_default();
+        for message in fresh {
+            media(&api, &message).await;
+        }
+    });
 }
 
 /// Logs messages Discord's latest page lacks, which were deleted while
@@ -639,31 +690,40 @@ fn log_history(guild: Option<&str>, channel: &str, messages: Vec<Message>, delet
     let channel = channel.to_owned();
     let started = std::thread::Builder::new()
         .name("msglog-history".into())
-        .spawn(move || log_history_now(&channel, messages, deleted));
+        .spawn(move || {
+            log_history_now(&channel, messages, deleted);
+        });
     if let Err(error) = started {
         tracing::warn!(%error, "could not start the message log's thread");
     }
 }
 
-fn log_history_now(channel: &str, messages: Vec<Message>, deleted: bool) {
+/// Writes down the messages of a page of history the log lacks, and gives
+/// back those among them whose files the log keeps, when it keeps files.
+fn log_history_now(channel: &str, messages: Vec<Message>, deleted: bool) -> Vec<Message> {
     let bots = BOTS.load(Ordering::Relaxed);
+    let files = MEDIA.load(Ordering::Relaxed);
     let known = logged_ids(channel);
     let mut top = known.iter().copied().max().unwrap_or_default();
     let mut lines = Vec::new();
+    let mut fresh = Vec::new();
     for message in messages {
         if message.bot && !bots {
             continue;
         }
-        if !message
+        let new = !message
             .id
             .parse::<u64>()
-            .is_ok_and(|order| known.contains(&order))
-        {
+            .is_ok_and(|order| known.contains(&order));
+        if new {
             top = top.max(message.order());
             lines.push(serde_json::json!({"t": "c", "m": &message}).to_string());
         }
         if deleted {
             lines.push(serde_json::json!({"t": "d", "id": message.id, "b": false}).to_string());
+        }
+        if new && files && !deleted && keeps_files(&message) {
+            fresh.push(message);
         }
     }
     if !lines.is_empty() {
@@ -677,6 +737,7 @@ fn log_history_now(channel: &str, messages: Vec<Message>, deleted: bool) {
             &[serde_json::json!({"t": "n", "n": top.to_string()}).to_string()],
         );
     }
+    fresh
 }
 
 /// The messages of `channel` the log has a line of what they said for, a
@@ -743,10 +804,13 @@ fn media_file(root: &Path, kind: Kind, message: &Message, index: usize, name: &s
         .join(format!("{}-{index}-{}", message.id, clean(name)))
 }
 
-async fn media(api: &Api, message: &Message) {
+/// Downloads the files of `message` the log keeps and hasn't, and whether it
+/// saved any.
+async fn media(api: &Api, message: &Message) -> bool {
     let (Some(root), Some(_)) = (root(), channel_name(&message.channel_id)) else {
-        return;
+        return false;
     };
+    let mut saved = false;
     for (index, attachment) in message.attachments.iter().enumerate() {
         let Some(kind) = kind(attachment) else {
             continue;
@@ -761,8 +825,14 @@ async fn media(api: &Api, message: &Message) {
         if file.exists() {
             continue;
         }
+        // The same file asked for twice, as a message updated again before the
+        // first download ends does, is downloaded once.
+        if !fetching(&file) {
+            continue;
+        }
         let Ok(_turn) = TURNS.acquire().await else {
-            return;
+            done(&file);
+            return saved;
         };
         let (target, partial) = (file.clone(), file.with_extension("partial"));
         let opened = {
@@ -776,6 +846,7 @@ async fn media(api: &Api, message: &Message) {
             .await
         };
         let Ok(Ok(mut out)) = opened else {
+            done(&file);
             continue;
         };
         let result = api
@@ -784,14 +855,34 @@ async fn media(api: &Api, message: &Message) {
         drop(out);
         match result {
             Ok(_) => {
-                let _ = std::fs::rename(&partial, &target);
+                saved = std::fs::rename(&partial, &target).is_ok() || saved;
             }
             Err(error) => {
                 tracing::debug!(%error, "could not log an attachment");
                 let _ = std::fs::remove_file(&partial);
             }
         }
+        done(&file);
     }
+    saved
+}
+
+/// The files being downloaded now.
+static FETCHING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Takes `file` as being downloaded: false when it already is.
+fn fetching(file: &Path) -> bool {
+    let mut going = lock(&FETCHING);
+    if going.iter().any(|going| going == file) {
+        return false;
+    }
+    going.push(file.to_path_buf());
+    true
+}
+
+/// `file`'s download ended.
+fn done(file: &Path) {
+    lock(&FETCHING).retain(|going| going != file);
 }
 
 /// A message the log holds as deleted, or edited with what it said before, or
@@ -929,6 +1020,18 @@ fn read(channel: &str, most: usize, media: bool) -> Vec<Logged> {
                 );
                 if messages.len() > most {
                     messages.pop_first();
+                }
+            }
+            Entry::Pictured { m } => {
+                let order = m.order();
+                if let Some(old) = messages.get_mut(&order) {
+                    old.attachments = m.attachments;
+                    old.embeds = m.embeds;
+                } else {
+                    messages.insert(order, m);
+                    if messages.len() > most {
+                        messages.pop_first();
+                    }
                 }
             }
             Entry::Gone {} => {
@@ -1155,6 +1258,64 @@ mod tests {
         let size = std::fs::metadata(lines_file("31").unwrap()).unwrap().len();
         log_history_now("31", vec![said("5", "x", false)], false);
         assert_eq!(std::fs::metadata(lines_file("31").unwrap()).unwrap().len(), size);
+        // A picture linked on its own is an embed Discord adds in an update
+        // after the message, so the message has none when it comes. What the
+        // log keeps is the pictures shown with the message, not a card's.
+        let linked = |id: &str, shown: Shown| -> Message {
+            let mut file: Attachment = serde_json::from_value(serde_json::json!({
+                "name": "23.png", "url": "https://images-ext-1.discordapp.net/a",
+                "image": true, "shown": "Message", "spoiler": false,
+            }))
+            .unwrap();
+            file.shown = shown;
+            Message {
+                attachments: vec![file],
+                channel_id: "42".into(),
+                ..said(id, "https://example.com/23.png", false)
+            }
+        };
+        assert!(keeps_files(&linked("1", Shown::Message)));
+        assert!(!keeps_files(&linked("1", Shown::Thumbnail(0))));
+        assert!(!keeps_files(&said("1", "no picture", false)));
+        // A page of history hands back those it wrote down that have a file to
+        // keep, and only with the media switch on, once.
+        let page = || {
+            vec![
+                linked("1", Shown::Message),
+                said("2", "words", false),
+                linked("3", Shown::Embed(0)),
+            ]
+        };
+        set(Options {
+            messages: true,
+            ..Options::default()
+        });
+        assert!(log_history_now("40", page(), false).is_empty());
+        set(Options {
+            media: true,
+            ..Options::default()
+        });
+        let fresh: Vec<_> = log_history_now("41", page(), false)
+            .into_iter()
+            .map(|message| message.id)
+            .collect();
+        assert_eq!(fresh, ["1"]);
+        assert!(log_history_now("41", page(), false).is_empty());
+        // The update that brings the picture gives the message its files: the
+        // log window finds them by the message, and it isn't an edit.
+        append("42", &[line("c", &said("5", "https://example.com/23.png", false))]);
+        assert!(super::logged("42").is_empty());
+        append("42", &[line("p", &linked("5", Shown::Message))]);
+        std::fs::create_dir_all(root.join("media").join("images").join("42")).unwrap();
+        std::fs::write(root.join("media").join("images").join("42").join("5-0-23.png"), b"x")
+            .unwrap();
+        let listed = entries_with_media("42", 10);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].media && listed[0].message.history.is_empty());
+        assert_eq!(listed[0].message.attachments.len(), 1);
+        assert_eq!(local_media(&listed[0].message, 0).map(|file| file.exists()), Some(true));
+        assert!(super::logged("42").is_empty());
+        set(Options::default());
         let _ = std::fs::remove_dir_all(&root);
     }
 
