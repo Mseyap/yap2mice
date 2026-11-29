@@ -1303,7 +1303,11 @@ mod tests {
         assert!(log_history_now("41", page(), false).is_empty());
         // The update that brings the picture gives the message its files: the
         // log window finds them by the message, and it isn't an edit.
-        append("42", &[line("c", &said("5", "https://example.com/23.png", false))]);
+        let link = Message {
+            channel_id: "42".into(),
+            ..said("5", "https://example.com/23.png", false)
+        };
+        append("42", &[line("c", &link)]);
         assert!(super::logged("42").is_empty());
         append("42", &[line("p", &linked("5", Shown::Message))]);
         std::fs::create_dir_all(root.join("media").join("images").join("42")).unwrap();
