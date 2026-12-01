@@ -2460,7 +2460,7 @@ fn a_file_goes_as_the_clip_its_kind_makes() {
     // An MP3 that isn't one falls back to the same, rather than failing.
     let song = Scratch::new("song.mp3", b"not a stream");
     let (name, data) = clip_of(&song.0, "song.mp3").unwrap();
-    assert_eq!(name, "song.zip.mp4");
+    assert_eq!(name, "song.mp3.zip.mp4");
     assert!(data.starts_with(mark));
     // A picture that isn't one says so.
     let picture = Scratch::new("odd.png", b"not a picture");
