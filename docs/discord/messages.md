@@ -293,7 +293,7 @@ Yapfast is back, rather than showing an error.
     sticker's picture in full size (`ready::sticker_file`) and sends it as a
     file in a message of its own. A Lottie sticker is not a picture, so it
     gives a notice instead.
-  - *Send large videos and pictures as clips.* Discord takes a clip up to 100 MB
+  - *Send large files as clips.* Discord takes a clip up to 100 MB
     (`api::CLIP_LIMIT`) from any account. A staged MP4, M4V or MOV larger
     than the room's file limit, up to that, is a clip
     (`AppState::goes_as_clip`, `OutgoingFile::clip`); *Send every video as a
@@ -323,9 +323,30 @@ Yapfast is back, rather than showing an error.
     not apply to pictures. A picture under 10 MB that the room takes goes as it is (`chat::picture_goes_as_clip`), even where the room allows more.
     A file dropped on the window, or chosen, may be that large when the switch
     is on (`Refusal::of`, `stage_files`), a video's too.
-    Other kinds
-    of file, and forum posts, are not clips yet: a WebM, an MKV, audio or an
-    archive would first need its video remuxed into an MP4.
+    Any other file of up to 100 MB that is more than the room takes goes as a
+    clip too, as YABDP4Nitro's clips bypass sends it (`discord_text::open_channel::clip_of`,
+    in a blocking task):
+    - An MP3 (`mp3_clip::mp3_clip`) becomes an MP4 whose video is one black
+      300 by 100 frame (`assets/black.h264`) that shows as long as the audio
+      plays, and whose audio is the MP3's frames as they are, with the
+      sizes found in a pass that holds only the sizes
+      (`mp3_clip::read_mp3`: an ID3v2 tag, a `Xing`, `Info` or `VBRI` frame
+      and a tag at the end are left out; Layer III of one version and
+      sample rate only) and `mp4_write::h264_mp3_head`, which leaves
+      the `mdat` ready for the frames that are then copied after the video.
+      An MP3 that can't be read this way goes as any other file.
+    - Any other file (`zip_clip::zip_clip`) goes behind a second of silent
+      video (`assets/silent.mp4`, made by ffmpeg), then the clip mark, then
+      the file deflated as a zip, written in one pass with its sizes in a data
+      descriptor, its offsets from where the zip starts; an archive (7z, bz,
+      bz2, rar, tar, gz, zip) goes as it is. It is named `name.zip.mp4`, an
+      archive's `name.ext.mp4`, so that whoever downloads it takes `.mp4` off
+      and has the zip, or the archive. `api::is_clip` knows it by the mark
+      after the silent video.
+    A clip's `clip_created_at` is when its file was last changed
+    (`api::Outgoing::modified`), as YABDP4Nitro's default is, or now when the
+    file has no such time. Other kinds of video, which would first need
+    remuxing into an MP4, and forum posts, are not clips yet.
 - Link previews and bots' cards show from the embeds Discord adds to a
   message: Discord's servers read the linked page's Open Graph tags, often a
   moment after sending, and the preview arrives in a message update. A card

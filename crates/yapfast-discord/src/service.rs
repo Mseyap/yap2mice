@@ -1360,7 +1360,13 @@ impl Discord {
         if files.len() != run.files.len() {
             bail!("Yapfast lost a file of this command. Choose it again.");
         }
-        let files = run.files.iter().cloned().zip(files).collect();
+        let files = run
+            .files
+            .iter()
+            .cloned()
+            .zip(files)
+            .map(|(name, data)| crate::api::Outgoing::new(name, data))
+            .collect();
         self.interact_with_files(&interactions::Interaction::Command(run), files)
             .await
     }
@@ -1380,7 +1386,12 @@ impl Discord {
         if files.len() != names.len() {
             bail!("Yapfast lost a file of this form. Choose it again.");
         }
-        let files = names.iter().cloned().zip(files).collect();
+        let files = names
+            .iter()
+            .cloned()
+            .zip(files)
+            .map(|(name, data)| crate::api::Outgoing::new(name, data))
+            .collect();
         self.interact_with_files(form, files).await
     }
 
@@ -1453,7 +1464,7 @@ impl Discord {
     async fn interact_with_files(
         &self,
         interaction: &interactions::Interaction,
-        files: Vec<(String, Vec<u8>)>,
+        files: Vec<crate::api::Outgoing>,
     ) -> Result<bool> {
         let session = self.session().await?;
         let uploads = self.upload(interaction.channel(), files).await?;
@@ -1764,7 +1775,7 @@ impl Discord {
         channel: &str,
         content: &str,
         options: crate::api::Sending<'_>,
-        files: Vec<(String, Vec<u8>)>,
+        files: Vec<crate::api::Outgoing>,
     ) -> Result<Message> {
         let uploads = self.upload(channel, files).await?;
         let sent = self
@@ -1785,12 +1796,12 @@ impl Discord {
     async fn upload(
         &self,
         channel: &str,
-        files: Vec<(String, Vec<u8>)>,
+        files: Vec<crate::api::Outgoing>,
     ) -> Result<Vec<crate::api::Upload>> {
         let results = futures_util::future::join_all(
             files
                 .into_iter()
-                .map(|(name, data)| async move { self.api.upload(channel, &name, data).await }),
+                .map(|file| async move { self.api.upload(channel, file).await }),
         )
         .await;
         let me = self.snapshots.borrow().user_id.clone().unwrap_or_default();
@@ -1833,7 +1844,7 @@ impl Discord {
         title: &str,
         tags: &[String],
         content: &str,
-        files: Vec<(String, Vec<u8>)>,
+        files: Vec<crate::api::Outgoing>,
     ) -> Result<String> {
         let archive_after = {
             let snapshot = self.snapshots.borrow();
@@ -3039,7 +3050,8 @@ impl Discord {
             ping_reply: true,
             silent: false,
         };
-        self.send(guild, channel, "", sending, vec![(filename.to_owned(), data)])
+        let file = crate::api::Outgoing::new(filename, data);
+        self.send(guild, channel, "", sending, vec![file])
             .await
             .map(drop)
     }

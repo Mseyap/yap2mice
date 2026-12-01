@@ -190,7 +190,7 @@ interested. Folders show up as they do in Discord.
 - **Messages** you can send, reply to, edit, react to, pin, forward, mark
   unread, copy a link to and attach files to, with Markdown, embeds, custom
   emoji, stickers and spoilers. Three optional switches, off until you turn
-  them on, use emoji and stickers from any server and send an MP4 or MOV up
+  them on, use emoji and stickers from any server and send a file up
   to 100 MB as a clip, without Nitro. Two more, also off, keep deleted
   messages in the chat, marked, and what edited ones said before, with a
   log window of deleted, edited and purged messages and ghost pings, and a

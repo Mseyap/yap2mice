@@ -397,8 +397,8 @@ pub enum Refusal {
 
 impl Refusal {
     /// Why files dropped with `staged` waiting and a limit of `limit` bytes
-    /// each can't go, if they can't. With `clips`, a video or a picture that
-    /// can go as a clip may be as large as a clip is.
+    /// each can't go, if they can't. With `clips`, any file may be as large as
+    /// a clip is: a video, a picture, audio or another file goes as one.
     pub fn of(paths: &[PathBuf], staged: usize, limit: u64, clips: bool) -> Option<Self> {
         if paths.is_empty() || !paths.iter().all(|path| path.is_file()) {
             return Some(Self::Invalid);
@@ -406,20 +406,10 @@ impl Refusal {
         if staged + paths.len() > MAX_FILES {
             return Some(Self::TooMany);
         }
+        let most = if clips { limit.max(CLIP_LIMIT) } else { limit };
         paths
             .iter()
-            .any(|path| {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy())
-                    .unwrap_or_default();
-                let limit = if clips && (can_clip(&name) || is_picture(&name)) {
-                    limit.max(CLIP_LIMIT)
-                } else {
-                    limit
-                };
-                std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > limit)
-            })
+            .any(|path| std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > most))
             .then_some(Self::TooLarge(limit))
     }
 
@@ -6605,7 +6595,7 @@ mod clip_tests {
     }
 
     #[test]
-    fn a_large_picture_or_video_is_refused_unless_it_can_go_as_a_clip() {
+    fn a_large_file_is_refused_unless_it_can_go_as_a_clip() {
         const MB: u64 = 1024 * 1024;
         let picture = Temp::new("big.png", 30 * MB);
         let video = Temp::new("big.mp4", 30 * MB);
@@ -6619,11 +6609,13 @@ mod clip_tests {
             );
             assert_eq!(Refusal::of(&paths, 0, limit, true), None);
         }
-        // Nothing else can be a clip.
+        // Another file goes as a clip too, behind a silent video.
+        let paths = [archive.0.clone()];
         assert_eq!(
-            Refusal::of(&[archive.0.clone()], 0, limit, true),
+            Refusal::of(&paths, 0, limit, false),
             Some(Refusal::TooLarge(limit))
         );
+        assert_eq!(Refusal::of(&paths, 0, limit, true), None);
         // A clip has a limit too.
         let huge = Temp::new("huge.gif", 101 * MB);
         assert_eq!(

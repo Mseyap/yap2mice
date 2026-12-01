@@ -519,15 +519,6 @@ impl Application {
     }
 }
 
-/// Whether the file at `path` is a video that can go as a clip as it is, or a
-/// picture that can go as one once it is turned into a video.
-fn path_can_clip(path: &std::path::Path) -> bool {
-    path.file_name().is_some_and(|name| {
-        let name = name.to_string_lossy();
-        chat::can_clip(&name) || chat::is_picture(&name)
-    })
-}
-
 impl AppState {
     /// Whether `file`, staged in room `id`, goes as a clip: the clips switch is
     /// on, it can be carried within a clip's limit, and it is larger than the
@@ -535,7 +526,9 @@ impl AppState {
     /// is on, whatever its size; a picture, which is made into a video to go
     /// so (`picture_clip.rs`), when it is 10 MB or more, or more than the
     /// room takes ([`chat::picture_goes_as_clip`]), whatever the room's limit
-    /// is above that.
+    /// is above that. Any other file, an MP3 or whatever it is, goes as one
+    /// when it is more than the room takes, as a clip of audio or behind a
+    /// silent video (`mp3_clip.rs`, `zip_clip.rs`).
     pub(super) fn goes_as_clip(&self, id: &str, file: &chat::Staged) -> bool {
         let limit = self
             .rooms
@@ -547,9 +540,10 @@ impl AppState {
             && file.size <= chat::CLIP_LIMIT
             && if chat::can_clip(&file.name) {
                 self.bypass.force_clips || limit.is_some_and(|limit| file.size > limit)
+            } else if chat::is_picture(&file.name) {
+                limit.is_some_and(|limit| chat::picture_goes_as_clip(file.size, limit))
             } else {
-                chat::is_picture(&file.name)
-                    && limit.is_some_and(|limit| chat::picture_goes_as_clip(file.size, limit))
+                limit.is_some_and(|limit| file.size > limit)
             }
     }
 }
@@ -560,8 +554,8 @@ pub(super) fn has_markdown(body: &str) -> bool {
 }
 
 /// Adds files to a message's, up to as many and as large as it takes:
-/// why any couldn't go, if any couldn't. With `clips`, a video or a picture
-/// that can go as a clip may be as large as a clip is.
+/// why any couldn't go, if any couldn't. With `clips`, any file may be as large
+/// as a clip is.
 pub(super) fn stage_files(
     staged: &mut Vec<chat::Staged>,
     paths: Vec<PathBuf>,
@@ -577,8 +571,8 @@ pub(super) fn stage_files(
             ));
             break;
         }
-        // A video or picture the clips switch can send as a clip may be larger.
-        let limit = if clips && path_can_clip(&path) {
+        // A file the clips switch can send as a clip may be larger.
+        let limit = if clips {
             limit.max(chat::CLIP_LIMIT)
         } else {
             limit

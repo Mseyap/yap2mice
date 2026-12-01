@@ -983,38 +983,33 @@ impl OpenChannel {
             let result = async {
                 let mut read = Vec::with_capacity(files.len());
                 for (path, name, spoiler, clip) in files {
-                    if clip && crate::chat::is_picture(&name) {
-                        // A picture goes as a video: decoded and encoded
-                        // from the file, a frame at a time, which isn't for
-                        // the thread that runs the application either.
-                        let from = path.clone();
-                        let data = tokio::task::spawn_blocking(move || {
-                            crate::picture_clip::picture_clip(&from)
-                        })
+                    // A clip says it was made when its file was last changed.
+                    let modified = tokio::fs::metadata(&path)
                         .await
-                        .map_err(|_| format!("Yapfast could not prepare {name}."))?
-                        .map_err(|why| {
-                            format!("Yapfast could not turn {name} into a clip: {why}.")
-                        })?;
-                        read.push((upload_name(&clip_name(&name), spoiler), data));
-                        continue;
-                    }
-                    let data = tokio::fs::read(&path)
-                        .await
-                        .map_err(|_| format!("Yapfast could not read {name}."))?;
+                        .ok()
+                        .and_then(|metadata| metadata.modified().ok());
                     let (name, data) = if clip {
-                        // Rewriting a video of up to 100 MB isn't for the
-                        // thread that runs the application.
-                        let data = tokio::task::spawn_blocking(move || {
-                            yapfast_discord::api::make_clip(data)
-                        })
-                        .await
-                        .map_err(|_| format!("Yapfast could not prepare {name}."))?;
-                        (clip_name(&name), data)
+                        // Making a clip of a file of up to 100 MB, decoding,
+                        // encoding or rewriting it, isn't for the thread that
+                        // runs the application.
+                        let (from, label) = (path.clone(), name.clone());
+                        tokio::task::spawn_blocking(move || clip_of(&from, &label))
+                            .await
+                            .map_err(|_| format!("Yapfast could not prepare {name}."))?
+                            .map_err(|why| {
+                                format!("Yapfast could not turn {name} into a clip: {why}.")
+                            })?
                     } else {
+                        let data = tokio::fs::read(&path)
+                            .await
+                            .map_err(|_| format!("Yapfast could not read {name}."))?;
                         (name, data)
                     };
-                    read.push((upload_name(&name, spoiler), data));
+                    read.push(yapfast_discord::api::Outgoing {
+                        name: upload_name(&name, spoiler),
+                        data,
+                        modified,
+                    });
                 }
                 let sending = yapfast_discord::api::Sending {
                     nonce: &nonce,
@@ -2371,6 +2366,29 @@ fn clip_name(name: &str) -> String {
         .file_stem()
         .map_or_else(|| name.to_owned(), |stem| stem.to_string_lossy().into_owned());
     format!("{stem}.mp4")
+}
+
+/// The file at `path`, called `name`, as a clip: its name and its bytes. A
+/// picture is turned into a video, a video is rewritten as a clip's are, an
+/// MP3 becomes a video that plays it, and any other file, or an MP3 that
+/// can't, goes behind a silent video, zipped.
+pub(super) fn clip_of(path: &std::path::Path, name: &str) -> Result<(String, Vec<u8>), String> {
+    if crate::chat::is_picture(name) {
+        let data = crate::picture_clip::picture_clip(path)?;
+        return Ok((clip_name(name), data));
+    }
+    if crate::chat::can_clip(name) {
+        let data = std::fs::read(path).map_err(|_| "it couldn't be read".to_owned())?;
+        return Ok((clip_name(name), yapfast_discord::api::make_clip(data)));
+    }
+    if yapfast_discord::mp3_clip::is_mp3(name)
+        && let Ok(data) = yapfast_discord::mp3_clip::mp3_clip(path)
+    {
+        return Ok((clip_name(name), data));
+    }
+    let data = yapfast_discord::zip_clip::zip_clip(path, name)
+        .map_err(|error| error.to_string())?;
+    Ok((yapfast_discord::zip_clip::clip_name(name), data))
 }
 
 /// Gives `new`, a message that came again, the earlier versions of itself that

@@ -31,8 +31,8 @@ impl<'a> Page<'a> {
                 Pref::FreeStickers,
             ),
             self.flip(
-                "Send large videos and pictures as clips",
-                "An MP4 or MOV video over your file limit, up to 100 MB, goes as a clip, which Discord allows without Nitro. A picture of 10 MB or more goes as a clip too, turned into a video: a still shows for two seconds and a GIF plays.",
+                "Send large files as clips",
+                "A file over your file limit, up to 100 MB, goes as a clip, which Discord allows without Nitro. An MP4 or MOV goes as it is, an MP3 as a video that plays it, and a picture of 10 MB or more turned into a video: a still shows for two seconds and a GIF plays. Any other file goes zipped behind a short silent video, and whoever downloads it takes .mp4 off its name.",
                 prefs.clip_bypass,
                 Pref::ClipBypass,
             ),

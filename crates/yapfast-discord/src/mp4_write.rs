@@ -110,9 +110,114 @@ fn matrix() -> Vec<u8> {
         .collect()
 }
 
+/// An MP3 stream as an audio track of an MP4 file: what it says of the
+/// stream, and its frames' sizes. The frames themselves follow the video's
+/// data in the file, one chunk, the way [`h264_mp3_head`] leaves room for them.
+pub struct Mp3Track {
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// How many samples a frame holds: 1152, or 576 below 32 kHz.
+    pub samples_per_frame: u32,
+    /// Each frame's size in bytes.
+    pub sizes: Vec<u32>,
+}
+
+impl Mp3Track {
+    /// How many bytes its frames take together.
+    pub fn bytes(&self) -> u64 {
+        self.sizes.iter().map(|size| u64::from(*size)).sum()
+    }
+
+    /// How many samples it holds.
+    fn samples(&self) -> u64 {
+        self.sizes.len() as u64 * u64::from(self.samples_per_frame)
+    }
+
+    /// How long it plays, in milliseconds.
+    pub fn millis(&self) -> u32 {
+        u32::try_from(self.samples() * 1000 / u64::from(self.sample_rate.max(1))).unwrap_or(u32::MAX)
+    }
+}
+
+/// The `trak` box of an MP3 stream whose frames start `offset` bytes into the
+/// file. Its length doesn't depend on the offset.
+fn audio_trak(track: &Mp3Track, offset: u32) -> Vec<u8> {
+    let count = u32::try_from(track.sizes.len()).unwrap_or(0);
+    let duration = track.millis();
+    let tkhd = full(
+        b"tkhd",
+        3,
+        &[
+            &be(0),
+            &be(0),
+            &be(2),
+            &be(0),
+            &be(duration),
+            &[0; 8],
+            &[0; 4],
+            // Full volume.
+            &[1, 0, 0, 0],
+            &matrix(),
+            &be(0),
+            &be(0),
+        ],
+    );
+    let mdhd = full(
+        b"mdhd",
+        0,
+        &[
+            &be(0),
+            &be(0),
+            &be(track.sample_rate),
+            &be(u32::try_from(track.samples()).unwrap_or(u32::MAX)),
+            &0x55c4u16.to_be_bytes(),
+            &[0; 2],
+        ],
+    );
+    let hdlr = full(
+        b"hdlr",
+        0,
+        &[&be(0), b"soun", &[0; 12], b"SoundHandler\0"],
+    );
+    let smhd = full(b"smhd", 0, &[&[0; 4]]);
+    let url = full(b"url ", 1, &[]);
+    let dref = full(b"dref", 0, &[&be(1), &url]);
+    let dinf = boxed(b"dinf", &[&dref]);
+    // MPEG-1 audio, as an `esds` box says: the object type 0x6B, which has no
+    // decoder specific information, and the average bit rate.
+    let bitrate = u32::try_from(track.bytes() * 8 * 1000 / u64::from(duration.max(1))).unwrap_or(0);
+    let mut config = vec![0x6B, 0x15, 0, 0, 0];
+    config.extend_from_slice(&be(bitrate));
+    config.extend_from_slice(&be(bitrate));
+    let mut descriptor = vec![0x03, 3 + 2 + config.len() as u8 + 3, 0, 0, 0, 0x04, config.len() as u8];
+    descriptor.extend_from_slice(&config);
+    descriptor.extend_from_slice(&[0x06, 1, 2]);
+    let esds = full(b"esds", 0, &[&descriptor]);
+    let mut entry = Vec::new();
+    entry.extend_from_slice(&[0; 6]);
+    entry.extend_from_slice(&1u16.to_be_bytes());
+    entry.extend_from_slice(&[0; 8]);
+    entry.extend_from_slice(&track.channels.to_be_bytes());
+    entry.extend_from_slice(&16u16.to_be_bytes());
+    entry.extend_from_slice(&[0; 4]);
+    entry.extend_from_slice(&(track.sample_rate << 16).to_be_bytes());
+    let mp4a = boxed(b"mp4a", &[&entry, &esds]);
+    let stsd = full(b"stsd", 0, &[&be(1), &mp4a]);
+    let stts = full(b"stts", 0, &[&be(1), &be(count), &be(track.samples_per_frame)]);
+    let stsc = full(b"stsc", 0, &[&be(1), &be(1), &be(count), &be(1)]);
+    let size_bytes: Vec<u8> = track.sizes.iter().flat_map(|size| be(*size)).collect();
+    let stsz = full(b"stsz", 0, &[&be(0), &be(count), &size_bytes]);
+    let stco = full(b"stco", 0, &[&be(1), &be(offset)]);
+    let stbl = boxed(b"stbl", &[&stsd, &stts, &stsc, &stsz, &stco]);
+    let minf = boxed(b"minf", &[&smhd, &dinf, &stbl]);
+    let mdia = boxed(b"mdia", &[&mdhd, &hdlr, &minf]);
+    boxed(b"trak", &[&tkhd, &mdia])
+}
+
 /// The `moov` box of a video of `width` by `height`, whose samples are
 /// `sizes` long and show for `samples`' times, with its data `offset` bytes
-/// into the file. Its length doesn't depend on the offset.
+/// into the file, and an MP3 track after it, whose frames start at the offset
+/// it comes with. Its length doesn't depend on the offsets.
 fn moov(
     width: u16,
     height: u16,
@@ -120,6 +225,7 @@ fn moov(
     sizes: &[u32],
     avcc: &[u8],
     offset: u32,
+    audio: Option<(&Mp3Track, u32)>,
 ) -> Vec<u8> {
     let duration: u32 = samples.iter().map(|sample| sample.millis).sum();
     let mvhd = full(
@@ -135,7 +241,8 @@ fn moov(
             &[0; 10],
             &matrix(),
             &[0; 24],
-            &be(2),
+            // The next track's number.
+            &be(if audio.is_some() { 3 } else { 2 }),
         ],
     );
     let tkhd = full(
@@ -223,13 +330,38 @@ fn moov(
     let minf = boxed(b"minf", &[&vmhd, &dinf, &stbl]);
     let mdia = boxed(b"mdia", &[&mdhd, &hdlr, &minf]);
     let trak = boxed(b"trak", &[&tkhd, &mdia]);
-    boxed(b"moov", &[&mvhd, &trak])
+    let sound = audio
+        .map(|(track, offset)| audio_trak(track, offset))
+        .unwrap_or_default();
+    boxed(b"moov", &[&mvhd, &trak, &sound])
 }
 
 /// The frames of a `width` by `height` H.264 video as an MP4 file, or none
 /// when they can't make one: there are none, a frame has no picture, or the
 /// stream has no parameter sets.
 pub fn h264_mp4(width: u32, height: u32, samples: &[Sample]) -> Option<Vec<u8>> {
+    h264_mp4_with(width, height, samples, None)
+}
+
+/// The same with an MP3 audio track, as far as where the audio starts: the
+/// file ends where the video's data does, its `mdat` already as large as it
+/// is with the frames of `track`, which the caller appends. The frames are
+/// not copied here, so a long stream isn't held twice.
+pub fn h264_mp3_head(
+    width: u32,
+    height: u32,
+    samples: &[Sample],
+    track: &Mp3Track,
+) -> Option<Vec<u8>> {
+    h264_mp4_with(width, height, samples, Some(track))
+}
+
+fn h264_mp4_with(
+    width: u32,
+    height: u32,
+    samples: &[Sample],
+    audio: Option<&Mp3Track>,
+) -> Option<Vec<u8>> {
     let (width, height) = (u16::try_from(width).ok()?, u16::try_from(height).ok()?);
     if samples.is_empty() || width == 0 || height == 0 {
         return None;
@@ -260,11 +392,24 @@ pub fn h264_mp4(width: u32, height: u32, samples: &[Sample]) -> Option<Vec<u8>> 
     let (sps, pps) = (sps.filter(|sps| sps.len() >= 4)?, pps?);
     let avcc = avcc(sps, pps);
     let ftyp = boxed(b"ftyp", &[b"isom", &be(512), b"isomiso2avc1mp41"]);
-    let length = moov(width, height, samples, &sizes, &avcc, 0).len();
+    let length = moov(width, height, samples, &sizes, &avcc, 0, audio.map(|track| (track, 0))).len();
     let offset = u32::try_from(ftyp.len() + length + 8).ok()?;
-    let moov = moov(width, height, samples, &sizes, &avcc, offset);
-    let mdat_size = u32::try_from(8 + data.len()).ok()?;
-    let mut out = Vec::with_capacity(ftyp.len() + moov.len() + 8 + data.len());
+    // The audio's frames follow the video's.
+    let audio_offset = u32::try_from(usize::try_from(offset).ok()? + data.len()).ok()?;
+    let moov = moov(
+        width,
+        height,
+        samples,
+        &sizes,
+        &avcc,
+        offset,
+        audio.map(|track| (track, audio_offset)),
+    );
+    let audio_bytes = audio.map_or(0, Mp3Track::bytes);
+    let mdat_size = u32::try_from(8 + data.len() as u64 + audio_bytes).ok()?;
+    // Room for the audio that follows, and a clip's mark after it.
+    let room = usize::try_from(audio_bytes).ok()? + if audio.is_some() { 24 } else { 0 };
+    let mut out = Vec::with_capacity(ftyp.len() + moov.len() + 8 + data.len() + room);
     out.extend_from_slice(&ftyp);
     out.extend_from_slice(&moov);
     out.extend_from_slice(&mdat_size.to_be_bytes());

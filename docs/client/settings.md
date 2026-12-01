@@ -86,7 +86,7 @@ recording. Each change is kept at once in
   folding, boost gems in the member list, sharing that this account types
   (off, the core's typing commands go nowhere), mentioning those replied
   to and tracking taken out of links; in Discord builds Free emoji, Free
-  stickers, Send large videos and pictures as clips (with Send every video as a clip) and
+  stickers, Send large files as clips (with Send every video as a clip) and
   Find GIFs on Tenor, each off until turned on (`Prefs::bypass`, the core's
   `Action::SetBypass` and `SetTenorGifs`).
 - Accessibility (`pages/accessibility.rs`), laid out as Discord's page

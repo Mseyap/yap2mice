@@ -156,6 +156,34 @@ pub struct Clip {
     pub participant: String,
 }
 
+/// A file going with a message, as it is read.
+pub struct Outgoing {
+    pub name: String,
+    pub data: Vec<u8>,
+    /// When the file was last changed, which a clip says it was made at.
+    pub modified: Option<std::time::SystemTime>,
+}
+
+impl Outgoing {
+    /// A file with no time of its own.
+    pub fn new(name: impl Into<String>, data: Vec<u8>) -> Self {
+        Self {
+            name: name.into(),
+            data,
+            modified: None,
+        }
+    }
+}
+
+/// `modified` as Discord's `clip_created_at`: ISO 8601, and now when the time
+/// isn't known or hasn't come.
+fn clip_time(modified: Option<std::time::SystemTime>) -> String {
+    let now = std::time::SystemTime::now();
+    let time = modified.filter(|time| *time <= now).unwrap_or(now);
+    chrono::DateTime::<chrono::Utc>::from(time)
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 /// The largest file Discord takes as a clip.
 pub const CLIP_LIMIT: u64 = 100 * 1024 * 1024;
 
@@ -164,7 +192,7 @@ const CLIP_APPLICATION: &str = "1301689862256066560";
 
 /// What Discord looks for at the end of a clip's file: a `uuid` box that
 /// its own game clips carry.
-const CLIP_MARK: [u8; 24] = [
+pub(crate) const CLIP_MARK: [u8; 24] = [
     0x00, 0x00, 0x2e, 0x2e, 0x75, 0x75, 0x69, 0x64, 0xa1, 0xc8, 0x52, 0x99, 0x33, 0x46, 0x4d, 0xb8,
     0x88, 0xf0, 0x83, 0xf5, 0x7a, 0x75, 0xa5, 0xef,
 ];
@@ -198,9 +226,13 @@ pub fn mark_clip(data: &mut Vec<u8>) {
     }
 }
 
-/// Whether `data` ends with the clip mark.
-fn is_clip(data: &[u8]) -> bool {
+/// Whether `data` ends with the clip mark, or has it after the silent video
+/// that a file goes in as a clip ([`crate::zip_clip`]).
+pub(crate) fn is_clip(data: &[u8]) -> bool {
     data.ends_with(&CLIP_MARK)
+        || data
+            .strip_prefix(crate::zip_clip::SILENT)
+            .is_some_and(|rest| rest.starts_with(&CLIP_MARK))
 }
 
 /// A box of an MP4 or MOV file: where it starts, where its contents start
@@ -1081,7 +1113,13 @@ impl Api {
 
     /// Uploads a file to Discord's storage, as the official client does
     /// before sending a message with it.
-    pub async fn upload(&self, channel: &str, filename: &str, data: Vec<u8>) -> Result<Upload> {
+    pub async fn upload(&self, channel: &str, file: Outgoing) -> Result<Upload> {
+        let Outgoing {
+            name: filename,
+            data,
+            modified,
+        } = file;
+        let filename = filename.as_str();
         let path = format!("/channels/{channel}/attachments");
         let clip = is_clip(&data);
         let body = json!({"files": [{
@@ -1115,8 +1153,7 @@ impl Api {
             filename: filename.to_owned(),
             uploaded_filename: uploaded_filename.to_owned(),
             clip: clip.then(|| Clip {
-                created_at: chrono::Utc::now()
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                created_at: clip_time(modified),
                 participant: String::new(),
             }),
         })

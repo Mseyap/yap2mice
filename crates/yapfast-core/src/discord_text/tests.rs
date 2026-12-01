@@ -2423,3 +2423,46 @@ fn earlier_pages_past_what_is_kept_make_a_window() {
         "the newest it keeps, the window's and those behind it together"
     );
 }
+
+/// A file in a folder of its own that this test removes.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(name: &str, contents: &[u8]) -> Self {
+        let folder = std::env::temp_dir().join(format!("yapfast-clip-of-{name}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        std::fs::write(&path, contents).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
+#[test]
+fn a_file_goes_as_the_clip_its_kind_makes() {
+    let mark = &yapfast_discord::zip_clip::SILENT[..8];
+    // An archive follows the silent video as it is, under its own name.
+    let archive = Scratch::new("pack.7z", b"seven");
+    let (name, data) = clip_of(&archive.0, "pack.7z").unwrap();
+    assert_eq!(name, "pack.7z.mp4");
+    assert!(data.starts_with(mark) && data.ends_with(b"seven"));
+    // Any other file is zipped behind it, and named so.
+    let notes = Scratch::new("notes.txt", b"words words words");
+    let (name, data) = clip_of(&notes.0, "notes.txt").unwrap();
+    assert_eq!(name, "notes.zip.mp4");
+    assert!(data.starts_with(mark));
+    assert_eq!(&data[data.len() - 22..data.len() - 18], b"PK\x05\x06");
+    // An MP3 that isn't one falls back to the same, rather than failing.
+    let song = Scratch::new("song.mp3", b"not a stream");
+    let (name, data) = clip_of(&song.0, "song.mp3").unwrap();
+    assert_eq!(name, "song.zip.mp4");
+    assert!(data.starts_with(mark));
+    // A picture that isn't one says so.
+    let picture = Scratch::new("odd.png", b"not a picture");
+    assert!(clip_of(&picture.0, "odd.png").is_err());
+}

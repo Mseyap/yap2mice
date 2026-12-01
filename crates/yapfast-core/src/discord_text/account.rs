@@ -859,7 +859,7 @@ pub(super) fn command(
                             let data = tokio::fs::read(&file.path)
                                 .await
                                 .map_err(|_| format!("Yapfast could not read {name}."))?;
-                            read.push((
+                            read.push(yapfast_discord::api::Outgoing::new(
                                 super::open_channel::upload_name(&name, file.spoiler),
                                 data,
                             ));
