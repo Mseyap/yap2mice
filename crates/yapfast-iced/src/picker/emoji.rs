@@ -272,10 +272,20 @@ impl Picker {
             };
             lists.favorites.hash(&mut hasher);
             used.hash(&mut hasher);
-            app.frequent_reactions(16).hash(&mut hasher);
+            app.frequent_reactions_in(self.emoji_room(app), 16)
+                .hash(&mut hasher);
         }
         app.emoji_sets_signature().hash(&mut hasher);
         (query, hasher.finish())
+    }
+
+    /// The room the picker's reactions are offered for: the one a reaction
+    /// goes to, or the open one.
+    fn emoji_room<'a>(&self, app: &'a Application) -> Option<&'a str> {
+        match &self.target {
+            Target::React(item, _) => app.state.room_of(item).map(String::as_str),
+            _ => app.state.selected.as_deref(),
+        }
     }
 
     /// The account's favourites and most used, and the servers' emoji, for
@@ -298,7 +308,7 @@ impl Picker {
                 &lists.frequent
             }
         };
-        let reactions = app.frequent_reactions(16);
+        let reactions = app.frequent_reactions_in(self.emoji_room(app), 16);
         // A custom emoji is named by its id in the account's lists: those
         // are the emoji to make, of the thousands the servers have.
         let starred: HashSet<&str> = lists.favorites.iter().map(String::as_str).collect();
@@ -603,6 +613,19 @@ impl Picker {
         match self.emoji_cell(index, &cx.client.app) {
             Some((face, true)) => {
                 let key = face.key();
+                // Shift and a click keeps the picker open for another, as
+                // in Discord's client, wherever more than one can go.
+                let many = matches!(
+                    self.target,
+                    Target::Composer | Target::Edit | Target::React(..)
+                );
+                if cx.modifiers.shift() && many {
+                    cx.request(Request::PlaceEmoji {
+                        target: self.target.clone(),
+                        key,
+                    });
+                    return Task::none();
+                }
                 self.place_emoji(key, cx)
             }
             _ => Task::none(),

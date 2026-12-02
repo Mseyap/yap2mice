@@ -314,6 +314,8 @@ mod menus;
 mod moderation;
 mod navigation;
 #[cfg(feature = "discord")]
+mod onboarding;
+#[cfg(feature = "discord")]
 mod ownership;
 #[cfg(feature = "discord")]
 mod people;

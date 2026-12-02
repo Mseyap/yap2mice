@@ -84,6 +84,8 @@ jobs:
           compression-level: 0
 
   linux:
+    # Only on demand: a push to msx12 builds Windows alone.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       # The runner's preinstalled SDKs leave too little room for the build.

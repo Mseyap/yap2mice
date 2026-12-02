@@ -328,6 +328,7 @@ fn voice_person(member: &yapfast_discord::service::VoiceMember) -> VoicePerson {
         streaming: member.streaming,
         video: member.video,
         elsewhere: member.elsewhere,
+        joined: member.joined,
         style: member.style.map(|style| Arc::new(style.into())),
         tag: server_tag(member.tag.clone()),
     }
@@ -792,6 +793,7 @@ fn dm_room(snapshot: &Snapshot, dm: &Conversation, premium: u8, me: &str) -> Cha
         join_locked: false,
         // Replying waits until the request is accepted.
         read_only: dm.request,
+        can_attach: !dm.request,
         reacts: if dm.request {
             Reacts::None
         } else {
@@ -811,6 +813,7 @@ fn dm_room(snapshot: &Snapshot, dm: &Conversation, premium: u8, me: &str) -> Cha
         request: dm.request,
         person: dm.person.clone(),
         people: in_voice(snapshot, &dm.id),
+        call_region: dm.call_region.clone(),
         ringing: dm
             .ringing
             .iter()
@@ -965,6 +968,7 @@ fn server_rooms(
                 locked: marks.access == Access::Hidden,
                 join_locked: marks.access != Access::Join,
                 read_only: !server.may_send(channel, me, &server.marks.roles),
+                can_attach: server.may_attach(channel, me, &server.marks.roles),
                 reacts: reacts(server, channel, me),
                 voice_limit: channel.voice_limit,
                 slowmode: channel.slowmode,
@@ -977,6 +981,7 @@ fn server_rooms(
                 people: in_voice(snapshot, &channel.id),
                 voice_started: voice_started(snapshot, &channel.id),
                 ringing: vec![],
+                call_region: None,
                 incoming: false,
                 avatar: None,
                 group_avatars: None,
@@ -1024,6 +1029,7 @@ fn server_rooms(
                 voice_limit: None,
                 join_locked: false,
                 read_only: marks.access == Access::Locked,
+                can_attach: server.may_attach(channel, me, &server.marks.roles),
                 reacts: reacts(server, channel, me),
                 slowmode: channel.slowmode,
                 slowed: server.slowed(channel, me, &server.marks.roles),
@@ -1034,6 +1040,7 @@ fn server_rooms(
                 person: None,
                 people: vec![],
                 ringing: vec![],
+                call_region: None,
                 incoming: false,
                 avatar: None,
                 group_avatars: None,
@@ -1080,6 +1087,9 @@ fn server_rooms(
         folder: None,
         hide_muted: server.marks.notifications.hide_muted_channels,
         community: server.community,
+        onboarding: server.onboarding,
+        onboarding_needed: server.marks.onboarding_needed,
+        pending_verification: server.marks.pending,
         afk_channel: server
             .afk_channel
             .as_deref()
@@ -1099,6 +1109,7 @@ fn server_rooms(
             }),
         boosts: server.boost_bar.then_some(server.boosts),
         premium_tier: (server.premium_tier > 0).then_some(server.premium_tier),
+        boost_count: server.boosts,
         events: server
             .events
             .iter()
@@ -1118,17 +1129,18 @@ fn server_rooms(
 
 /// What reacting `me` may do in a server's channel or thread, as Discord's
 /// client decides apart from sending: nothing while timed out, unless the
-/// owner or an administrator, or in an archived thread that's locked or
-/// that `me` couldn't open again by sending in it; any reaction with Add
-/// Reactions; and else only adding to those already there.
+/// owner or an administrator, without Read Message History, or in an archived
+/// thread that's locked or that `me` couldn't open again by sending in it;
+/// any reaction with Add Reactions; and else only adding to those already
+/// there.
 #[cfg(feature = "discord")]
 fn reacts(server: &MarkedServer, channel: &yapfast_discord::ready::Channel, me: &str) -> Reacts {
     use yapfast_discord::ready::permission::{
-        ADD_REACTIONS, ALL, SEND_MESSAGES, SEND_MESSAGES_IN_THREADS,
+        ADD_REACTIONS, ALL, READ_MESSAGE_HISTORY, SEND_MESSAGES, SEND_MESSAGES_IN_THREADS,
     };
     // Without the server's roles, only the timeout is known.
     let permissions = if server.roles.is_empty() {
-        ADD_REACTIONS | SEND_MESSAGES | SEND_MESSAGES_IN_THREADS
+        ADD_REACTIONS | READ_MESSAGE_HISTORY | SEND_MESSAGES | SEND_MESSAGES_IN_THREADS
     } else {
         server.channel_permissions(channel, me, &server.marks.roles)
     };
@@ -1136,7 +1148,10 @@ fn reacts(server: &MarkedServer, channel: &yapfast_discord::ready::Channel, me: 
     let shut = channel.thread.as_ref().is_some_and(|thread| {
         thread.archived && (thread.locked || permissions & reopens != reopens)
     });
-    if server.my_timeout.is_some() && permissions != ALL || shut {
+    if server.my_timeout.is_some() && permissions != ALL
+        || shut
+        || permissions & READ_MESSAGE_HISTORY == 0
+    {
         Reacts::None
     } else if permissions & ADD_REACTIONS != 0 {
         Reacts::Any
@@ -1195,6 +1210,7 @@ fn thread_room(
         join_locked: false,
         // Locked, or this account may not write in threads here.
         read_only: thread.marks.access == Access::Locked,
+        can_attach: server.may_attach(&thread, me, &server.marks.roles),
         reacts: reacts(server, &thread, me),
         voice_limit: None,
         slowmode: thread.slowmode,
@@ -1206,6 +1222,7 @@ fn thread_room(
         person: None,
         people: vec![],
         ringing: vec![],
+        call_region: None,
         incoming: false,
         avatar: None,
         group_avatars: None,
@@ -1652,7 +1669,9 @@ impl PictureLoads {
                 None => return,
             },
         };
-        let (width, height) = if pending.url.contains("/banners/") {
+        let (width, height) = if pending.url.ends_with(chat::VIEW_AVATAR) {
+            (chat::VIEW_AVATAR_SIDE, chat::VIEW_AVATAR_SIDE)
+        } else if pending.url.contains("/banners/") {
             BANNER_SIZE
         } else if pending.url.ends_with(chat::EFFECT_PICTURE) {
             EFFECT_SIZE
@@ -2627,6 +2646,7 @@ mod tests {
             })
         };
         let ann = yapfast_discord::service::VoiceMember {
+            joined: None,
             user_id: "2".into(),
             name: "Ann".into(),
             avatar: "ann.png".into(),
@@ -2798,6 +2818,7 @@ mod tests {
         call.voice.insert(
             "20".into(),
             vec![VoiceMember {
+                joined: None,
                 user_id: "2".into(),
                 name: "Ann".into(),
                 avatar: String::new(),
@@ -2885,6 +2906,15 @@ mod tests {
             Reacts::None,
             "a timeout takes reacting away"
         );
+        let no_history = channel(vec![everyone(
+            SEND_MESSAGES | ADD_REACTIONS,
+            READ_MESSAGE_HISTORY,
+        )]);
+        assert_eq!(
+            reacts(&server, &no_history, "1"),
+            Reacts::None,
+            "reacting requires Read Message History"
+        );
     }
 
     #[test]
@@ -2895,6 +2925,7 @@ mod tests {
             ..Default::default()
         };
         let ann = yapfast_discord::service::VoiceMember {
+            joined: None,
             user_id: "2".into(),
             name: "Ann".into(),
             avatar: String::new(),
@@ -2983,6 +3014,7 @@ mod tests {
                 (
                     "11".to_owned(),
                     vec![yapfast_discord::service::VoiceMember {
+                        joined: None,
                         user_id: "2".into(),
                         name: "Ann".into(),
                         avatar: "ann.png".into(),
@@ -3002,6 +3034,7 @@ mod tests {
                 (
                     "13".to_owned(),
                     vec![yapfast_discord::service::VoiceMember {
+                        joined: None,
                         user_id: "3".into(),
                         name: "Bea".into(),
                         avatar: "bea.png".into(),
