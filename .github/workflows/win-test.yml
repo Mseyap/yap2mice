@@ -40,3 +40,41 @@ jobs:
             echo "::error title=windows build failed::${msg} ## TAIL ## ${tailmsg}"
             exit 1
           fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: target/dist/discord/Yapfast-*-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  windows-installer:
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-zip
+          path: zip
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem zip -Filter 'Yapfast-*-windows-x64.zip' | Select-Object -First 1
+          $version = $zip.Name -replace '^Yapfast-(.+)-windows-x64\.zip$', '$1'
+          Expand-Archive $zip.FullName -DestinationPath package
+          $source = (Get-ChildItem package -Directory | Select-Object -First 1).FullName
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          New-Item -ItemType Directory -Force out | Out-Null
+          & $iscc /Q "/DAppVersion=$version" "/DVersionNumber=$($version.Split('-')[0])" "/DSourceDir=$source" "/DLicenseFile=$((Resolve-Path LICENSE).Path)" "/O$((Resolve-Path out).Path)" packaging\windows\yapfast.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            out/Yapfast-*-setup.exe
+            zip/Yapfast-*-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
