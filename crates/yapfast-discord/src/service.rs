@@ -1968,7 +1968,7 @@ impl Discord {
         let uploads = self
             .finish_uploads(files.into_iter().map(|file| {
                 let progress = progress.clone();
-                let progress = move |bytes| progress(bytes);
+                let progress = move |bytes: u64| progress(bytes);
                 async move {
                     match file {
                         crate::api::Attached::File { name, path, size } => {
