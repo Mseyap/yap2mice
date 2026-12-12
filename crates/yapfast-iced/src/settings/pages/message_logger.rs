@@ -2,10 +2,10 @@
 //! the `MsgLogData` folder that saves messages and their pictures, GIFs and
 //! videos for the servers and channels listed.
 
-use iced::{Element, widget::text};
+use iced::Element;
 
 use super::{Pref, pref};
-use crate::settings::{Event, Page};
+use crate::settings::{Card, Event, Key, Page};
 use crate::{
     app::Message,
     controls::{Kind, action, choices},
@@ -18,90 +18,82 @@ const SIZES: [&str; 5] = ["5 MB", "25 MB", "100 MB", "500 MB", "No limit"];
 
 impl<'a> Page<'a> {
     pub(in crate::settings) fn message_logger_page(self) -> Element<'a, Message> {
-        let theme = self.cx.look.theme;
+        let look = self.cx.look;
+        let theme = look.theme;
         let prefs = &self.cx.layout.prefs;
         let ink = crate::theme::rgb(theme.text);
+        let chat = self
+            .card(Card::LogChat)
+            .push(self.flip(Key::KeepDeleted, prefs.keep_deleted, Pref::KeepDeleted))
+            .push(self.flip(Key::KeepEdits, prefs.keep_edits, Pref::KeepEdits))
+            .push(self.flip(Key::LogBots, prefs.log_bots, Pref::LogBots));
+        let size = |label: &'static str, current: Option<i32>, unset, make: fn(usize) -> Pref| {
+            form::setting(label)
+                .below(choices(
+                    theme,
+                    &SIZES,
+                    current.unwrap_or(unset).clamp(0, 4) as usize,
+                    move |index| pref(make(index)),
+                ))
+                .view(look)
+        };
+        let folder = self
+            .card(Card::LogFolder)
+            .push(self.flip(Key::Archive, prefs.archive, Pref::Archive))
+            .push(size(
+                "Largest picture to save",
+                prefs.log_image_size,
+                1,
+                Pref::LogImageSize,
+            ))
+            .push(size(
+                "Largest GIF to save",
+                prefs.log_gif_size,
+                1,
+                Pref::LogGifSize,
+            ))
+            .push(size(
+                "Largest video to save",
+                prefs.log_video_size,
+                2,
+                Pref::LogVideoSize,
+            ));
+        let missed = self.card(Card::LogMissed).push(self.flip(
+            Key::LogCatchUp,
+            prefs.log_catch_up.unwrap_or(true),
+            Pref::LogCatchUp,
+        ));
         let deleted_log = action(
             theme,
-            "Open logs of deleted servers and channels",
+            "Open logs",
             Kind::Plain,
             Some(crate::app::settings(Event::OpenDeletedLog)),
         )
-        .icon(self.cx.look.icon(Icon::History, 18, ink));
-        form::page([
-            form::title(theme, "Message Logger"),
-            form::heading(theme, "IN THE CHAT"),
-            self.flip(
-                "Keep deleted messages",
-                "A message someone deletes, or a purge removes, stays in the chat, tinted red. A deleted message that mentioned you stays highlighted.",
-                prefs.keep_deleted,
-                Pref::KeepDeleted,
-            ),
-            self.flip(
-                "Keep edit history",
-                "A message that is edited shows what it said before, quoted above it, up to the last 10 versions.",
-                prefs.keep_edits,
-                Pref::KeepEdits,
-            ),
-            self.flip(
-                "Include bots' messages",
-                "Also logs messages of bots and webhooks, which are left out otherwise.",
-                prefs.log_bots,
-                Pref::LogBots,
-            ),
-            form::heading(theme, "MSGLOGDATA FOLDER"),
-            self.flip(
-                "Save messages and media",
-                "Writes every message you get, and its pictures, GIFs and videos, to the MsgLogData folder in Yapfast's data folder, whichever channel it is in. The files are not encrypted and no login owns them: signing out or resetting your password leaves them be, and only you delete the folder.",
-                prefs.archive,
-                Pref::Archive,
-            ),
-            form::heading(theme, "MISSED MESSAGES"),
-            self.flip(
-                "Catch up on what was missed",
-                "As Yapfast connects, it reads what the servers, channels and DMs you listed under Log only listed got while it wasn't running, slowly and in the background (one request about every 1.5 seconds, DMs first), and logs it, so a message deleted later still has its words. Up to 500 messages for a channel already logged; a channel with no log yet gets its newest 50. With Log all but listed nothing is chosen, so nothing is read; the log still keeps what arrives.",
-                prefs.log_catch_up.unwrap_or(true),
-                Pref::LogCatchUp,
-            ),
-            form::heading(theme, "WHICH SERVERS AND CHANNELS"),
-            text("Right-click a server or channel and choose Message log to list it.")
-                .size(13)
-                .color(theme.muted)
-                .into(),
-            choices(
-                theme,
-                &["Log all but listed", "Log only listed"],
-                usize::from(self.cx.state.log_whitelist),
-                |index| pref(Pref::LogMode(index)),
-            ),
-            form::heading(theme, "DELETED SERVERS AND CHANNELS"),
-            text("What the log holds of a channel or server that was deleted, or that you left, shows as deleted. A server's logs also list its deleted channels.")
-                .size(13)
-                .color(theme.muted)
-                .into(),
-            form::beside(text(""), deleted_log),
-            form::heading(theme, "LARGEST FILE TO SAVE"),
-            text("Pictures").size(14).color(theme.secondary).into(),
-            choices(
-                theme,
-                &SIZES,
-                prefs.log_image_size.unwrap_or(1).clamp(0, 4) as usize,
-                |index| pref(Pref::LogImageSize(index)),
-            ),
-            text("GIFs").size(14).color(theme.secondary).into(),
-            choices(
-                theme,
-                &SIZES,
-                prefs.log_gif_size.unwrap_or(1).clamp(0, 4) as usize,
-                |index| pref(Pref::LogGifSize(index)),
-            ),
-            text("Videos").size(14).color(theme.secondary).into(),
-            choices(
-                theme,
-                &SIZES,
-                prefs.log_video_size.unwrap_or(2).clamp(0, 4) as usize,
-                |index| pref(Pref::LogVideoSize(index)),
-            ),
-        ])
+        .icon(look.icon(Icon::History, 18, ink));
+        let places = form::section("Servers and channels")
+            .push(
+                form::setting("Which are logged")
+                    .hint("Right-click a server or channel and choose Message log to list it.")
+                    .below(choices(
+                        theme,
+                        &["Log all but listed", "Log only listed"],
+                        usize::from(self.cx.state.log_whitelist),
+                        |index| pref(Pref::LogMode(index)),
+                    ))
+                    .view(look),
+            )
+            .push(
+                form::setting("Deleted servers and channels")
+                    .hint("What the log holds of a channel or server that was deleted, or that you left. A server's logs also list its deleted channels.")
+                    .end(deleted_log)
+                    .view(look),
+            );
+        form::sections(
+            chat.view(look)
+                .into_iter()
+                .chain(folder.view(look))
+                .chain(missed.view(look))
+                .chain(places.view(look)),
+        )
     }
 }

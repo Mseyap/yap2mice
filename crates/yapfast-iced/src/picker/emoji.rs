@@ -73,7 +73,8 @@ struct Category {
 const CHECKED_TOGETHER: usize = 32;
 
 /// Every category with the emoji Twemoji draws as one picture, in Unicode's
-/// order, up to Unicode 15.0. Shaping some 3,700 emoji took the first
+/// order, up to Unicode 15.0, Symbols closing with the lone letters from Z to
+/// A as Discord's client lists them. Shaping some 3,700 emoji took the first
 /// picker to open a long hitch, so [`warm`] works it out at launch, off the
 /// window's thread, and gives the font system back between slices so the
 /// window's own text goes on meanwhile; a caller that comes first waits
@@ -84,11 +85,19 @@ fn shared_catalog() -> &'static [Category] {
         emojis::Group::iter()
             .map(|group| {
                 let (icon, name) = names::category(group);
-                let candidates: Vec<&'static str> = group
+                let mut candidates: Vec<&'static str> = group
                     .emojis()
                     .filter(|emoji| emoji.unicode_version() <= names::NEWEST)
                     .map(emojis::Emoji::as_str)
                     .collect();
+                if group == emojis::Group::Symbols {
+                    candidates.extend(
+                        names::regional_indicators()
+                            .iter()
+                            .rev()
+                            .map(|&(_, glyph)| glyph),
+                    );
+                }
                 let mut emoji = Vec::with_capacity(candidates.len());
                 for slice in candidates.chunks(CHECKED_TOGETHER) {
                     let mut system = iced::advanced::graphics::text::font_system()
@@ -132,6 +141,23 @@ pub fn drawn(key: &str) -> bool {
                 .collect()
         })
         .contains(key)
+}
+
+#[test]
+fn standalone_regional_indicators_are_drawn() {
+    crate::tests::install_fonts();
+    for &(name, glyph) in names::regional_indicators() {
+        assert!(drawn(glyph), "{name}");
+    }
+    let symbols = shared_catalog()
+        .iter()
+        .find(|category| category.name == "Symbols")
+        .expect("Symbols");
+    assert_eq!(
+        symbols.emoji[symbols.emoji.len() - 26..].first(),
+        Some(&"🇿")
+    );
+    assert_eq!(symbols.emoji.last(), Some(&"🇦"), "Z to A, as on Discord");
 }
 
 /// An emoji the grid shows. A custom one is boxed so a tile stays small:
@@ -378,7 +404,7 @@ impl Picker {
             Some((_, id)) => custom
                 .get(id)
                 .map(|emoji| Face::Custom(Box::new((*emoji).clone()))),
-            None => emojis::get(key).map(|emoji| Face::Unicode(emoji.as_str())),
+            None => names::unicode_glyph(key).map(Face::Unicode),
         };
         // A cell of the grid, starred when the account keeps it among its
         // favourites.
@@ -451,7 +477,9 @@ impl Picker {
                     .iter()
                     .flat_map(|category| category.emoji.iter().copied())
                     .filter(|key| {
-                        emojis::get(key).is_some_and(|emoji| names::matches(emoji, &query))
+                        names::regional_indicator(key)
+                            .is_some_and(|(name, _)| name.contains(&query))
+                            || emojis::get(key).is_some_and(|emoji| names::matches(emoji, &query))
                     })
                     .map(|key| cell(Face::Unicode(key), true)),
             );

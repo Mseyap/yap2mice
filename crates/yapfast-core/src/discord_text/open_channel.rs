@@ -7,7 +7,10 @@ use yapfast_discord::{
     ready::Deletes,
 };
 
-use std::sync::Mutex;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use crate::chat::SendOptions;
 
@@ -31,6 +34,7 @@ pub(super) struct Pending {
     /// Files sent with it.
     pub(super) files: Vec<PendingFile>,
     pub(super) failed: bool,
+    pub(super) upload_percent: u8,
 }
 
 pub(super) struct PendingFile {
@@ -343,7 +347,11 @@ impl OpenChannel {
     /// Its latest page is still to come, so messages newer than those it
     /// kept may be missing. Offline, what's kept is all there is for now.
     pub(super) fn latest_due(&self, discord: &Discord) -> bool {
-        !self.synced && !matches!(discord.snapshots().borrow().status, Status::Offline(_))
+        !self.synced
+            && !matches!(
+                discord.snapshots().borrow().status,
+                Status::Offline(_) | Status::Stopped { .. }
+            )
     }
 
     /// Live events may have gone by without it: offline, or behind on
@@ -953,6 +961,7 @@ impl OpenChannel {
             options,
             files,
             failed: false,
+            upload_percent: 0,
         });
         self.start_send(discord, done, &nonce);
     }
@@ -977,52 +986,60 @@ impl OpenChannel {
         let files: Vec<_> = pending
             .files
             .iter()
-            .map(|file| (file.path.clone(), file.name.clone(), file.spoiler, file.clip))
+            .map(|file| {
+                (
+                    file.path.clone(),
+                    file.name.clone(),
+                    file.spoiler,
+                    file.clip,
+                    file.size,
+                )
+            })
             .collect();
+        let total = files.iter().map(|file| file.4).sum::<u64>();
+        pending.upload_percent = if total == 0 { 100 } else { 0 };
         tokio::spawn(async move {
-            let result = async {
-                let mut read = Vec::with_capacity(files.len());
-                for (path, name, spoiler, clip) in files {
-                    // A clip says it was made when its file was last changed.
-                    let modified = tokio::fs::metadata(&path)
-                        .await
-                        .ok()
-                        .and_then(|metadata| metadata.modified().ok());
-                    let (name, data) = if clip {
-                        // Making a clip of a file of up to 100 MB, decoding,
-                        // encoding or rewriting it, isn't for the thread that
-                        // runs the application.
-                        let (from, label) = (path.clone(), name.clone());
-                        tokio::task::spawn_blocking(move || clip_of(&from, &label))
-                            .await
-                            .map_err(|_| format!("Yapfast could not prepare {name}."))?
-                            .map_err(|why| {
-                                format!("Yapfast could not turn {name} into a clip: {why}.")
-                            })?
-                    } else {
-                        let data = tokio::fs::read(&path)
-                            .await
-                            .map_err(|_| format!("Yapfast could not read {name}."))?;
-                        (name, data)
-                    };
-                    read.push(yapfast_discord::api::Outgoing {
-                        name: upload_name(&name, spoiler),
-                        data,
-                        modified,
-                    });
-                }
-                let sending = yapfast_discord::api::Sending {
-                    nonce: &nonce,
-                    reply: reply.as_deref(),
-                    ping_reply: !options.quiet_reply,
-                    silent: options.silent,
-                };
+            let sending = yapfast_discord::api::Sending {
+                nonce: &nonce,
+                reply: reply.as_deref(),
+                ping_reply: !options.quiet_reply,
+                silent: options.silent,
+            };
+            let result = if files.is_empty() {
                 discord
-                    .send(&guild, &channel, &body, sending, read)
+                    .send(&guild, &channel, &body, sending, vec![])
                     .await
                     .map_err(|error| error.to_string())
-            }
-            .await;
+            } else {
+                match attached(files).await {
+                    Err(why) => Err(why),
+                    Ok(files) => {
+                        let progress = Mutex::new((0_u64, 0_u8, Instant::now()));
+                        let (updates, upload_room, upload_nonce) =
+                            (done.clone(), room.clone(), nonce.clone());
+                        discord
+                            .send_files(&guild, &channel, &body, sending, files, move |bytes| {
+                                let (sent, shown, last) = &mut *progress.lock().unwrap();
+                                *sent += bytes;
+                                let percent = (*sent * 100 / total) as u8;
+                                if percent > *shown
+                                    && (percent == 100
+                                        || last.elapsed() >= Duration::from_millis(100))
+                                {
+                                    *shown = percent;
+                                    *last = Instant::now();
+                                    let _ = updates.send(Done::UploadProgress {
+                                        room: upload_room.clone(),
+                                        nonce: upload_nonce.clone(),
+                                        percent,
+                                    });
+                                }
+                            })
+                            .await
+                            .map_err(|error| error.to_string())
+                    }
+                }
+            };
             let _ = done.send(Done::Sent {
                 room,
                 nonce,
@@ -1140,6 +1157,27 @@ impl OpenChannel {
                 pinned,
                 result,
             });
+        });
+    }
+
+    /// Suppresses every embed on a message for everyone in the channel.
+    pub fn suppress_embeds(&mut self, discord: &Discord, done: &UnboundedSender<Done>, item: &str) {
+        let Some(id) = sent_id(item).map(str::to_owned) else {
+            return;
+        };
+        let flags = id
+            .parse::<u64>()
+            .ok()
+            .and_then(|order| self.shown.messages.get(&order))
+            .map_or(0, |message| message.flags);
+        let (discord, done) = (discord.clone(), done.clone());
+        let (room, channel) = (self.room.clone(), self.channel.clone());
+        tokio::spawn(async move {
+            let result = discord
+                .suppress_embeds(&channel, &id, flags)
+                .await
+                .map_err(|error| format!("Could not remove the embeds: {error}"));
+            let _ = done.send(Done::EmbedsSuppressed { room, result });
         });
     }
 
@@ -1679,6 +1717,7 @@ impl OpenChannel {
         &mut self,
         discord: &Discord,
         done: &UnboundedSender<Done>,
+        request: u64,
         item: String,
         index: usize,
     ) {
@@ -1716,6 +1755,7 @@ impl OpenChannel {
             .and_then(|attachment| attachment.view_url.clone())
         else {
             let _ = done.send(Done::Image {
+                request,
                 room,
                 item,
                 index,
@@ -1756,6 +1796,7 @@ impl OpenChannel {
                 }
             };
             let _ = done.send(Done::Image {
+                request,
                 room,
                 item,
                 index,
@@ -1869,6 +1910,13 @@ impl OpenChannel {
         let me_name = name(&me, "You");
         let me_avatar = discord.avatar(Some(&self.guild), &me);
         let me_color = server.and_then(|server| discord.color(server, &me));
+        // Dressed as the sent message will be, so nothing pops in on send.
+        let me_decoration = discord.decoration(Some(&self.guild), &me);
+        let me_style = discord
+            .style(Some(&self.guild), &me)
+            .map(|style| Arc::new(style.into()));
+        let me_gradient = server.and_then(|server| discord.gradient(server, &me));
+        let me_tag = discord::server_tag(discord.server_tag(&me));
         for pending in pending {
             let (body, mentions) = rendered(discord, server.map(|server| &**server), &pending.body);
             rows.push(Arc::new(ChatMessage {
@@ -1878,7 +1926,11 @@ impl OpenChannel {
                 sender: discord::sender_id(&me),
                 spoilers: true,
                 avatar: Some(me_avatar.clone()),
+                decoration: me_decoration.clone(),
+                style: me_style.clone(),
                 color: me_color,
+                color_end: me_gradient,
+                tag: me_tag.clone(),
                 // Sent with its mentions in Discord's form, shown with their names.
                 body,
                 mentions,
@@ -1886,8 +1938,10 @@ impl OpenChannel {
                 own: true,
                 delivery: if pending.failed {
                     Delivery::Failed
-                } else {
+                } else if pending.files.is_empty() {
                     Delivery::Sending
+                } else {
+                    Delivery::Uploading(pending.upload_percent)
                 },
                 reply: pending.reply.as_ref().and_then(|id| {
                     let original = self.message(id.parse().unwrap_or_default())?;
@@ -1914,6 +1968,7 @@ impl OpenChannel {
                         preview: None,
                         preview_failed: false,
                         placement: Placement::Message,
+                        from_embed: false,
                         gif: None,
                         url: None,
                         spoiler: file.spoiler,
@@ -1957,7 +2012,13 @@ impl OpenChannel {
             server,
             &yapfast_discord::logger::shown_content(message),
         );
-        let body = match &message.system {
+        let guild = (self.guild != yapfast_discord::ready::PRIVATE).then_some(self.guild.as_str());
+        let notice = chat_notice(discord, guild, server, message);
+        let body = match notice
+            .as_ref()
+            .map(|notice| notice.text.as_str())
+            .or(message.system.as_deref())
+        {
             Some(system) => system_body(&author, system),
             None => body,
         };
@@ -2013,6 +2074,7 @@ impl OpenChannel {
                         Shown::Sticker => Placement::Sticker,
                         Shown::Component(slot) => Placement::Component(slot),
                     },
+                    from_embed: attachment.from_embed,
                     spoiler: attachment.spoiler,
                     video: attachment.video_url.is_some(),
                     audio: attachment.audio,
@@ -2086,6 +2148,25 @@ impl OpenChannel {
         // Discord's client: Discord has no copy to reply to, react to, pin
         // or delete.
         let shared = !message.ephemeral;
+        let has_embeds = !message.embeds.is_empty()
+            || message
+                .attachments
+                .iter()
+                .any(|attachment| attachment.from_embed);
+        // Discord's client offers to remove embeds only from a message that
+        // keeps something else: its text, stickers, components or a poll.
+        let keeps_more = !message.content.is_empty()
+            || !message.components.is_empty()
+            || message.poll.is_some()
+            || message
+                .attachments
+                .iter()
+                .any(|attachment| attachment.shown == Shown::Sticker);
+        let may_suppress = match self.rendered_with.deletes {
+            yapfast_discord::ready::Deletes::Any => true,
+            yapfast_discord::ready::Deletes::Own => own,
+            yapfast_discord::ready::Deletes::None => false,
+        };
         ChatMessage {
             id,
             item: format!("d:{}", message.id),
@@ -2167,10 +2248,16 @@ impl OpenChannel {
             can_forward: message.forwardable && self.rendered_with.may_forward,
             pinned: message.pinned,
             can_pin: ordinary && shared && self.rendered_with.may_pin,
+            can_suppress_embeds: shared
+                && !message.forwarded
+                && has_embeds
+                && keeps_more
+                && message.flags & yapfast_discord::message::SUPPRESS_EMBEDS == 0
+                && may_suppress,
             thread: self.thread_link(&snapshot.names, server, message),
             poll: message.poll.as_ref().map(|poll| chat_poll(poll, own)),
             voice: chat_voice(message),
-            notice: chat_notice(message),
+            notice,
         }
     }
 
@@ -2368,6 +2455,47 @@ fn clip_name(name: &str) -> String {
     format!("{stem}.mp4")
 }
 
+/// A message's files as they upload: those going as clips are made into them
+/// first, and the rest are read as they go. Each is its path, name, whether
+/// it is a spoiler, whether it goes as a clip and its size.
+async fn attached(
+    files: Vec<(std::path::PathBuf, String, bool, bool, u64)>,
+) -> Result<Vec<yapfast_discord::api::Attached>, String> {
+    use yapfast_discord::api::{Attached, Outgoing};
+    let mut attached = Vec::with_capacity(files.len());
+    for (path, name, spoiler, clip, size) in files {
+        if !clip {
+            attached.push(Attached::File {
+                name: upload_name(&name, spoiler),
+                path,
+                size,
+            });
+            continue;
+        }
+        // A clip says it was made when its file was last changed.
+        let modified = tokio::fs::metadata(&path)
+            .await
+            .ok()
+            .and_then(|metadata| metadata.modified().ok());
+        // Making a clip of a file of up to 100 MB, decoding, encoding or
+        // rewriting it, isn't for the thread that runs the application.
+        let label = name.clone();
+        let (made, data) = tokio::task::spawn_blocking(move || clip_of(&path, &label))
+            .await
+            .map_err(|_| format!("Yapfast could not prepare {name}."))?
+            .map_err(|why| format!("Yapfast could not turn {name} into a clip: {why}."))?;
+        attached.push(Attached::Made {
+            file: Outgoing {
+                name: upload_name(&made, spoiler),
+                data,
+                modified,
+            },
+            size,
+        });
+    }
+    Ok(attached)
+}
+
 /// The file at `path`, called `name`, as a clip: its name and its bytes. A
 /// picture is turned into a video, a video is rewritten as a clip's are, an
 /// MP3 becomes a video that plays it, and any other file, or an MP3 that
@@ -2473,11 +2601,14 @@ fn change(messages: &mut BTreeMap<u64, Message>, channel: &str, event: &Live) ->
             message,
             key,
             emoji,
+            animated,
             me,
             added,
         } if id == channel => {
             let order = message.parse().unwrap_or_default();
-            messages.get_mut(&order)?.react(key, emoji, *me, *added);
+            messages
+                .get_mut(&order)?
+                .react(key, emoji, *animated, *me, *added);
             Some(order)
         }
         Live::ReactionsCleared {
