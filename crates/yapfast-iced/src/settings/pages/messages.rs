@@ -8,47 +8,6 @@ use crate::settings::{Card, Key, Page};
 use crate::{app::Message, form};
 
 impl<'a> Page<'a> {
-    /// What Yapfast sends in place of what Discord asks Nitro for, and the
-    /// GIF picker's Tenor: each off until turned on.
-    fn nitro_switches(self) -> Vec<Element<'a, Message>> {
-        let prefs = &self.cx.layout.prefs;
-        let mut switches = vec![
-            self.flip(
-                "Free emoji",
-                "Emoji from any server go as links to their pictures, which Discord shows as the pictures. Only what Yapfast sends: people on other clients see ordinary messages.",
-                prefs.free_emoji,
-                Pref::FreeEmoji,
-            ),
-            self.flip(
-                "Free stickers",
-                "Stickers from any server go as their pictures, where Discord refuses them. Animated Lottie stickers only go as stickers.",
-                prefs.free_stickers,
-                Pref::FreeStickers,
-            ),
-            self.flip(
-                "Send large files as clips",
-                "A file over your file limit, up to 100 MB, goes as a clip, which Discord allows without Nitro. An MP4 or MOV goes as it is, an MP3 as a video that plays it, and a picture of 10 MB or more turned into a video: a still shows for two seconds and a GIF plays. Any other file goes zipped behind a short silent video, and whoever downloads it takes .mp4 off its name.",
-                prefs.clip_bypass,
-                Pref::ClipBypass,
-            ),
-            self.flip(
-                "Find GIFs on Tenor",
-                "The GIF picker searches Tenor's website instead of Discord's picker, which uses Klipy now. A GIF goes as its Tenor link. Yapfast asks tenor.com without your Discord login.",
-                prefs.tenor_gifs,
-                Pref::TenorGifs,
-            ),
-        ];
-        if prefs.clip_bypass {
-            switches.push(self.flip(
-                "Send every video as a clip",
-                "Also sends MP4 and MOV videos under your file limit as clips, which show as clips in the chat.",
-                prefs.force_clip,
-                Pref::ForceClip,
-            ));
-        }
-        switches
-    }
-
     pub(in crate::settings) fn messages_page(self) -> Element<'a, Message> {
         let look = self.cx.look;
         let theme = look.theme;
