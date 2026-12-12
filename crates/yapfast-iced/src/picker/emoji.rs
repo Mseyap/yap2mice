@@ -302,6 +302,11 @@ impl Picker {
                 .hash(&mut hasher);
         }
         app.emoji_sets_signature().hash(&mut hasher);
+        #[cfg(feature = "plugins")]
+        {
+            let options = app.plugin_picker();
+            (options.hide_servers, options.hide_unavailable).hash(&mut hasher);
+        }
         (query, hasher.finish())
     }
 
