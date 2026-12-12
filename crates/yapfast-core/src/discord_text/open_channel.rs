@@ -1747,6 +1747,7 @@ impl OpenChannel {
                 .map(Arc::new)
                 .ok_or("Yapfast can't show this image. Save it to open it elsewhere.");
                 let _ = done.send(Done::Image {
+                    request,
                     room,
                     item,
                     index,
