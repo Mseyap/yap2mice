@@ -1336,7 +1336,6 @@ impl Api {
         data: reqwest::Body,
     ) -> Result<Upload> {
         let path = format!("/channels/{channel}/attachments");
-        let clip = is_clip(&data);
         let body = json!({"files": [{
             "id": "0",
             "filename": filename,
