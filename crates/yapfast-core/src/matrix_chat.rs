@@ -156,6 +156,8 @@ impl OpenRoom {
 pub(crate) async fn open(root: PathBuf, start: Start) -> anyhow::Result<Session> {
     match start {
         Start::Restore => Session::restore(root).await,
+        #[cfg(feature = "discord")]
+        Start::Discord(_) => Session::restore(root).await,
         Start::Login {
             homeserver,
             username,
@@ -1869,11 +1871,17 @@ fn calls_by_name(text: &matrix_sdk_ui::timeline::Message, own: &UserId) -> bool 
         })
 }
 
-fn summary(content: &TimelineItemContent) -> String {
-    match content {
+fn reply_summary(content: &TimelineItemContent) -> Reply {
+    let body = match content {
         TimelineItemContent::MsgLike(content) => match &content.kind {
             MsgLikeKind::Message(message) => match message.msgtype() {
-                MessageType::Image(_) => "Image".into(),
+                MessageType::Image(image) => {
+                    return Reply {
+                        has_image: true,
+                        body: plain_snippet(image.caption().unwrap_or_default()),
+                        ..Default::default()
+                    };
+                }
                 MessageType::File(content) => content.filename().into(),
                 _ => plain_snippet(message.body()),
             },
@@ -1882,6 +1890,10 @@ fn summary(content: &TimelineItemContent) -> String {
             _ => "Message".into(),
         },
         _ => "Message".into(),
+    };
+    Reply {
+        body,
+        ..Default::default()
     }
 }
 
@@ -2095,22 +2107,14 @@ async fn publish_timeline(
                     }
                     Reply {
                         author: display_name(&embedded.sender, &embedded.sender_profile),
-                        avatar: None,
-                        body: summary(&embedded.content),
-                        emoji: Vec::new(),
                         item,
-                        color: None,
-                        tag: None,
+                        ..reply_summary(&embedded.content)
                     }
                 }
                 TimelineDetails::Error(_) => Reply {
-                    author: String::new(),
-                    avatar: None,
                     body: "The original message could not be loaded.".into(),
-                    emoji: Vec::new(),
                     item,
-                    color: None,
-                    tag: None,
+                    ..Default::default()
                 },
                 _ => {
                     if open.requested.insert(reply.event_id.to_string()) {
@@ -2122,13 +2126,9 @@ async fn publish_timeline(
                         });
                     }
                     Reply {
-                        author: String::new(),
-                        avatar: None,
                         body: "Loading the original message...".into(),
-                        emoji: Vec::new(),
                         item,
-                        color: None,
-                        tag: None,
+                        ..Default::default()
                     }
                 }
             });

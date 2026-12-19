@@ -59,7 +59,7 @@ pub(super) fn command(
                                 .text_channels
                                 .iter()
                                 .chain(&known.server.voice_channels)
-                                .chain(&known.server.threads)
+                                .chain(known.server.threads.iter())
                                 .map(|channel| {
                                     (
                                         guild.to_owned(),

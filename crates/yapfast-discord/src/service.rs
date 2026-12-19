@@ -5,6 +5,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
 };
@@ -1133,13 +1134,94 @@ fn keep_note(notes: &Notes, user: &str, note: &str) {
     notes.insert(user.to_owned(), note.to_owned());
 }
 
+/// A login becomes active only after a full READY. Keep that connection for
+/// the chat actor so it doesn't identify twice or load another account's cache.
+pub struct LinkedSession {
+    api: Api,
+    gateway: crate::gateway::Gateway,
+    ready: Value,
+    reconnects: crate::gateway::Reconnects,
+}
+
+impl LinkedSession {
+    pub async fn confirm_qr(token: String) -> Result<Self> {
+        Self::confirm(Api::new(token)?, crate::token::Origin::Qr, None).await
+    }
+
+    /// Check a pasted login over REST before opening a Gateway for that account.
+    pub async fn confirm_pasted(pasted: &str) -> Result<Self> {
+        let api = Api::new(crate::token::clean(pasted)?.to_owned())?;
+        api.learn_build_number().await;
+        let user = api.me().await?;
+        Self::confirm(api, crate::token::Origin::Pasted, Some(&user.id)).await
+    }
+
+    async fn confirm(
+        api: Api,
+        origin: crate::token::Origin,
+        expected: Option<&str>,
+    ) -> Result<Self> {
+        let token = api.current_token();
+        let mut reconnects = crate::gateway::Reconnects::default();
+        let presence = settings::presence("online", None, now_ms(), settings::Away::default());
+        let (gateway, ready) = tokio::time::timeout(
+            Duration::from_secs(60),
+            crate::gateway::Gateway::connect(
+                &token,
+                presence,
+                ready::ClientState::default().identify_json(),
+                &mut reconnects,
+            ),
+        )
+        .await
+        .context("Timed out connecting to Discord.")??;
+        let user = ready::user_id(&ready).context("Discord's READY had no user")?;
+        anyhow::ensure!(
+            expected.is_none_or(|id| id == user),
+            "Discord returned different accounts while linking. Try again."
+        );
+        if let Some(refreshed) = ready::auth_token(&ready) {
+            api.relogin(&token, refreshed);
+        }
+        crate::token::store_as(&api.current_token(), origin)?;
+        Ok(Self {
+            api,
+            gateway,
+            ready,
+            reconnects,
+        })
+    }
+
+    pub fn start(self) -> Discord {
+        let Self {
+            api,
+            gateway,
+            ready,
+            reconnects,
+        } = self;
+        Discord::with_gateway(api, Some((gateway, ready)), reconnects)
+    }
+}
+
 impl Discord {
     /// Connects on the current Tokio runtime and keeps reconnecting until
     /// Discord rejects the token.
     pub fn start(token: String) -> Result<Self> {
+        Ok(Self::with_gateway(
+            Api::new(token)?,
+            None,
+            crate::gateway::Reconnects::default(),
+        ))
+    }
+
+    fn with_gateway(
+        api: Api,
+        first: Option<(crate::gateway::Gateway, Value)>,
+        reconnects: crate::gateway::Reconnects,
+    ) -> Self {
         let (live, _) = broadcast::channel(LIVE_BACKLOG);
         let captcha_live = live.clone();
-        let api = Arc::new(Api::new(token.clone())?.with_captcha(move |page| {
+        let api = Arc::new(api.with_captcha(move |page| {
             let _ = captcha_live.send(Live::Captcha(page.map(str::to_owned)));
         }));
         let (requests, receiver) = mpsc::unbounded_channel();
@@ -1153,7 +1235,7 @@ impl Discord {
             lists,
             client_state,
             unreads: saved_unreads,
-        } = cache::load(&token, key);
+        } = cache::load(&api.current_token(), key);
         let presence = settings::presence(
             if cached.presence.is_empty() {
                 "online"
@@ -1179,7 +1261,8 @@ impl Discord {
         let shared_music = music.clone();
         tokio::spawn(cache::keep(watcher.clone(), names.clone()));
         tokio::spawn(session::run(
-            token,
+            first,
+            reconnects,
             receiver,
             Shared {
                 snapshots,
@@ -1209,7 +1292,7 @@ impl Discord {
             },
         ));
         let kept_commands = commands::Kept::watching(live.subscribe());
-        Ok(Self {
+        Self {
             requests,
             snapshots: watcher,
             live,
@@ -1234,7 +1317,7 @@ impl Discord {
             shared_music,
             folder_writes: Arc::default(),
             favorite_writes: Arc::default(),
-        })
+        }
     }
 
     /// Asks the linked Spotify's player something, or tells it to do
@@ -1462,6 +1545,7 @@ impl Discord {
             for value in values {
                 names.learn_message(server, value);
                 if let (Some(guild), Some(author)) = (server, value["author"]["id"].as_str())
+                    && !value["webhook_id"].is_string()
                     && !names.knows_member(guild, author)
                 {
                     unknown.insert(author.to_owned());
@@ -1541,8 +1625,8 @@ impl Discord {
         self.interact_with_files(interaction, Vec::new()).await
     }
 
-    /// Runs an app's command as the person just sent it, with the contents
-    /// of its files, in the order its `files` names them, uploaded first
+    /// Runs an app's command as the person just sent it, with the paths
+    /// to its files, in the order its `files` names them, uploaded first
     /// as Discord's client does. Like [`Self::interact`], this waits for
     /// the app's answer; the answer's message then comes as any other,
     /// naming the [`Live::InteractionCreated`] id in its
@@ -1550,30 +1634,24 @@ impl Discord {
     pub async fn run_command(
         &self,
         run: interactions::CommandUse,
-        files: Vec<Vec<u8>>,
+        files: Vec<PathBuf>,
     ) -> Result<bool> {
         if files.len() != run.files.len() {
             bail!("Yapfast lost a file of this command. Choose it again.");
         }
-        let files = run
-            .files
-            .iter()
-            .cloned()
-            .zip(files)
-            .map(|(name, data)| crate::api::Outgoing::new(name, data))
-            .collect();
+        let files = run.files.iter().cloned().zip(files).collect();
         self.interact_with_files(&interactions::Interaction::Command(run), files)
             .await
     }
 
-    /// Submits a bot's form as the person just did, with the contents of
+    /// Submits a bot's form as the person just did, with the paths to
     /// the files its file uploads carry, in the order its `files` names
     /// them, uploaded first. Like [`Self::interact`], this waits for the
     /// app's answer.
     pub async fn submit_form(
         &self,
         form: &interactions::Interaction,
-        files: Vec<Vec<u8>>,
+        files: Vec<PathBuf>,
     ) -> Result<bool> {
         let interactions::Interaction::Modal { files: names, .. } = form else {
             bail!("Only a form carries files.");
@@ -1581,12 +1659,7 @@ impl Discord {
         if files.len() != names.len() {
             bail!("Yapfast lost a file of this form. Choose it again.");
         }
-        let files = names
-            .iter()
-            .cloned()
-            .zip(files)
-            .map(|(name, data)| crate::api::Outgoing::new(name, data))
-            .collect();
+        let files = names.iter().cloned().zip(files).collect();
         self.interact_with_files(form, files).await
     }
 
@@ -1659,10 +1732,10 @@ impl Discord {
     async fn interact_with_files(
         &self,
         interaction: &interactions::Interaction,
-        files: Vec<crate::api::Outgoing>,
+        files: Vec<(String, PathBuf)>,
     ) -> Result<bool> {
         let session = self.session().await?;
-        let uploads = self.upload(interaction.channel(), files).await?;
+        let uploads = self.upload_paths(interaction.channel(), files).await?;
         // Listening before sending, so an answer that comes first is heard.
         let mut live = self.live.subscribe();
         let body = interaction.body(&session, &uploads);
@@ -1932,7 +2005,7 @@ impl Discord {
                     .text_channels
                     .iter()
                     .chain(&server.voice_channels)
-                    .chain(&server.threads);
+                    .chain(server.threads.iter());
                 Some(
                     channels
                         .map(|channel| (channel.name.clone(), channel.id.clone()))
@@ -2086,7 +2159,7 @@ impl Discord {
                     match file {
                         crate::api::Attached::File { name, path, size } => {
                             self.api
-                                .upload_file(channel, &name, &path, size, progress)
+                                .upload_file(channel, &name, &path, Some(size), progress)
                                 .await
                         }
                         crate::api::Attached::Made { file, size } => {
@@ -2176,6 +2249,20 @@ impl Discord {
         .await
     }
 
+    /// A forum post or interaction carries local paths without a progress total.
+    async fn upload_paths(
+        &self,
+        channel: &str,
+        files: Vec<(String, PathBuf)>,
+    ) -> Result<Vec<crate::api::Upload>> {
+        self.finish_uploads(files.into_iter().map(|(name, path)| async move {
+            self.api
+                .upload_file(channel, &name, &path, None, |_| {})
+                .await
+        }))
+        .await
+    }
+
     /// Keeps attachment order and cleans up partial success.
     async fn finish_uploads(
         &self,
@@ -2213,7 +2300,7 @@ impl Discord {
     /// Posts in a server's forum, as Discord's client does: a post named
     /// `title` with the forum's tags by id, archiving after the forum's
     /// default quiet, or three days, and a first message of `content` and
-    /// files, given as their names and contents, uploaded to the forum.
+    /// files, given as their names and paths, uploaded to the forum.
     /// Returns the post's id; it lists once Discord's THREAD_CREATE comes.
     pub async fn post_in_forum(
         &self,
@@ -2222,7 +2309,7 @@ impl Discord {
         title: &str,
         tags: &[String],
         content: &str,
-        files: Vec<crate::api::Outgoing>,
+        files: Vec<(String, PathBuf)>,
     ) -> Result<String> {
         let archive_after = {
             let snapshot = self.snapshots.borrow();
@@ -2237,7 +2324,7 @@ impl Discord {
                 minutes => minutes,
             }
         };
-        let uploads = self.upload(forum, files).await?;
+        let uploads = self.upload_paths(forum, files).await?;
         let posted = self
             .api
             .create_post(forum, title, archive_after, tags, content, &uploads)
@@ -3097,7 +3184,7 @@ impl Discord {
         let answer = self.api.modify_me(&body).await?;
         if let Some(refreshed) = answer["token"]
             .as_str()
-            .filter(|token| !token.is_empty() && *token != earlier)
+            .filter(|token| !token.is_empty() && *token != earlier.as_ref())
         {
             session::relogin(&self.api, &earlier, refreshed).await;
         }
@@ -3958,6 +4045,22 @@ impl Discord {
         self.api.guild_settings(guild, &body).await
     }
 
+    /// Changes this account's own settings in a joined thread.
+    pub async fn change_thread_notifications(&self, thread: &str, change: Change) -> Result<()> {
+        use crate::notifications::Level;
+        let body = match change {
+            Change::Mute { .. } => change.body(None).expect("mute fields"),
+            Change::Level(level) => json!({"flags": match level {
+                None => 0,
+                Some(Level::All) => 2,
+                Some(Level::Mentions) => 4,
+                Some(Level::Nothing) => 8,
+            }}),
+            _ => anyhow::bail!("Only a server has that setting."),
+        };
+        self.api.thread_settings(thread, &body).await
+    }
+
     /// Makes the same change to this account's notification settings for
     /// each server of `guilds`, in one request, as a rail folder's menu
     /// does; see [`crate::notifications::servers_body`]. Snapshots show it
@@ -4309,6 +4412,11 @@ impl Discord {
         }
         regions.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(regions)
+    }
+
+    /// Edits a thread, which Discord syncs with THREAD_UPDATE.
+    pub async fn edit_thread(&self, channel: &str, body: &serde_json::Value) -> Result<()> {
+        self.api.edit_channel(channel, body).await
     }
 
     /// Renames a channel or category, and for a text channel sets its
@@ -4850,12 +4958,6 @@ impl Discord {
         self.fetch(url, limit, false).await
     }
 
-    /// The picture at `url` as it was kept on disk, if it was and it's
-    /// within `limit`: what [`Self::download`] finds without downloading.
-    pub async fn kept_picture(&self, url: &str, limit: usize) -> Option<Vec<u8>> {
-        cache::picture(url).await.filter(|kept| kept.len() <= limit)
-    }
-
     async fn fetch(&self, url: &str, limit: usize, queued: bool) -> Result<Vec<u8>> {
         // A deleted message's file, which the message log saved.
         if let Some(file) = crate::msglog::local_path(url) {
@@ -4912,6 +5014,16 @@ impl Discord {
         Ok(icon)
     }
 
+    /// Stream to a sibling file so a failed or cancelled save leaves the
+    /// chosen destination untouched, including when replacing an older copy.
+    pub async fn save_attachment(&self, url: &str, path: &Path, limit: u64) -> Result<()> {
+        let folder = path.parent().unwrap_or(Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        self.download_into(url, file.as_file_mut(), limit).await?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok(())
+    }
+
     /// Downloads a file from Discord's CDN into `file` as it arrives,
     /// returning its size, as a GIF favourite's is kept.
     pub async fn download_into(
@@ -4950,6 +5062,37 @@ impl Discord {
     /// A user's name in a server: their nickname, display name or username.
     pub fn name(&self, guild: &str, user: &str) -> Option<String> {
         self.read_names().name(guild, user).map(str::to_owned)
+    }
+
+    /// The name and avatar shown together on a post or its reply quote.
+    /// A webhook supplies both with the message, even when its ID is known.
+    pub fn author(
+        &self,
+        guild: Option<&str>,
+        id: &str,
+        name: &str,
+        webhook: Option<&message::Webhook>,
+    ) -> (String, String) {
+        if let Some(webhook) = webhook {
+            return (name.to_owned(), webhook.avatar(id));
+        }
+        let names = self.read_names();
+        (
+            names
+                .name(guild.unwrap_or(PRIVATE), id)
+                .unwrap_or(name)
+                .to_owned(),
+            names.avatar(guild.and_then(server), id),
+        )
+    }
+
+    pub fn message_author(&self, guild: Option<&str>, message: &Message) -> (String, String) {
+        self.author(
+            guild,
+            &message.author_id,
+            &message.author,
+            message.webhook.as_deref(),
+        )
     }
 
     /// Where a user is signed in, as the last presence Discord sent about
@@ -5076,33 +5219,7 @@ impl Discord {
     /// an empty query, the friends alone.
     pub fn find_people(&self, query: &str) -> Vec<Person> {
         let snapshot = self.snapshots.borrow().clone();
-        let me = snapshot.user_id.clone().unwrap_or_default();
-        let names = self.read_names();
-        let person = |id: &String, friend: bool| Person {
-            id: id.clone(),
-            name: names.user_name(id).unwrap_or("Discord user").to_owned(),
-            avatar: names.avatar(None, id),
-            friend,
-        };
-        let matches = |name: &str| {
-            let (name, query) = (name.to_lowercase(), query.to_lowercase());
-            name.starts_with(&query) || name.split_whitespace().any(|word| word.starts_with(&query))
-        };
-        let mut people: Vec<Person> = snapshot
-            .friends
-            .iter()
-            .map(|id| person(id, true))
-            .filter(|person| matches(&person.name))
-            .collect();
-        people.sort_by_key(|person| person.name.to_lowercase());
-        if !query.is_empty() {
-            for id in names.find_users(query) {
-                if id != me && !snapshot.friends.contains(&id) {
-                    people.push(person(&id, false));
-                }
-            }
-        }
-        people
+        find_people(&snapshot, &self.read_names(), query)
     }
 
     /// The RGB colour of a member's name in a server: their highest coloured
@@ -5425,4 +5542,60 @@ fn overwrite_body(overwrite: &ready::Overwrite) -> Value {
         "allow": overwrite.allow.to_string(),
         "deny": overwrite.deny.to_string(),
     })
+}
+
+fn find_people(snapshot: &Snapshot, names: &Names, query: &str) -> Vec<Person> {
+    let me = snapshot.user_id.as_deref().unwrap_or_default();
+
+    let person = |id: &String, friend: bool| Person {
+        id: id.clone(),
+        name: names.user_name(id).unwrap_or("Discord user").to_owned(),
+        avatar: names.avatar(None, id),
+        friend,
+    };
+    let lower = query.to_lowercase();
+    let mut friends: Vec<_> = snapshot
+        .friends
+        .iter()
+        .filter_map(|id| {
+            let name = names.user_name(id).unwrap_or("Discord user").to_lowercase();
+            (name.starts_with(&lower)
+                || name.split_whitespace().any(|word| word.starts_with(&lower)))
+            .then_some((name, id))
+        })
+        .collect();
+    friends.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut people: Vec<_> = friends
+        .into_iter()
+        .map(|(_, id)| person(id, true))
+        .collect();
+    if !query.is_empty() {
+        for id in names.find_users(query) {
+            if id != me && !snapshot.friends.contains(&id) {
+                people.push(person(&id, false));
+            }
+        }
+    }
+    people
+}
+
+#[test]
+fn friend_search_matches_words_and_preserves_equal_names() {
+    let mut names = Names::default();
+    for (id, name) in [("1", "Zoë Яна"), ("2", "zoë яна"), ("3", "Ann")] {
+        names.learn_user(&serde_json::json!({"id": id, "username": name}));
+    }
+    let snapshot = Snapshot {
+        friends: ["2", "1", "3"].map(String::from).into(),
+        ..Default::default()
+    };
+    let ids = |q: &str| {
+        find_people(&snapshot, &names, q)
+            .into_iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids("ЯН"), ["2", "1"]);
+    assert_eq!(ids(""), ["3", "2", "1"]);
+    assert!(ids("missing").is_empty());
 }

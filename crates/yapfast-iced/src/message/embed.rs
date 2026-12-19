@@ -3,7 +3,7 @@
 
 use iced::{
     Alignment, Color, Element, Length, Padding, Point, Size,
-    widget::{Space, button, column, container, row, text},
+    widget::{button, column, container, row, text},
 };
 use yapfast_core::chat::{self, ChatMessage, Placement};
 
@@ -19,6 +19,7 @@ use crate::{
 };
 
 use super::{EMBED_BAR, EMBED_PADDING, EMBED_PARTS, EMBED_WIDTH, PICTURE_RADIUS, THUMBNAIL};
+use yapfast_core::i18n::{self, tr};
 
 /// A card whose embeds this account may remove, with Discord's `×` past its
 /// top right corner while the pointer is on the card, `width` the room it
@@ -44,10 +45,12 @@ pub(super) fn with_suppress<'a>(
         .size(SUPPRESS_BUTTON, 16)
         .ink(theme.secondary)
         .into();
-    // The card is held to the room the button leaves, so a card that would
-    // fill the message's width doesn't take the button's place.
-    let card = container(card).max_width((width - SUPPRESS_BUTTON).max(1.0));
-    let base = row![card, Space::new().width(SUPPRESS_BUTTON)].width(Length::Shrink);
+    // Reserve the button's room without forcing the card to shrink. A
+    // shrinking row sizes the card from its title before laying out the
+    // description, which fills only the width the title took.
+    let base = container(card)
+        .max_width(width.min(EMBED_WIDTH + SUPPRESS_BUTTON))
+        .padding(Padding::ZERO.right(SUPPRESS_BUTTON));
     // 2 px over the card's top, as Discord's `top: -2px`; the card starts
     // 4 px down.
     let over = container(button)
@@ -74,11 +77,11 @@ pub(super) fn hidden_card(message: &ChatMessage) -> Option<String> {
         return None;
     }
     Some(if embed.title.is_empty() {
-        "A card, hidden while link previews are off.".to_owned()
+        tr("A card, hidden while link previews are off.").to_owned()
     } else {
-        format!(
-            "A card, \"{}\", hidden while link previews are off.",
-            embed.title
+        i18n::fill(
+            tr("A card, \"{}\", hidden while link previews are off."),
+            &[&embed.title],
         )
     })
 }

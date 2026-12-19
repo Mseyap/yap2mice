@@ -368,10 +368,9 @@ impl App {
             client.dispatch(action);
         }
         layout.remember(&mut client.app);
-        // How calls send and play, as Voice's settings keep it; message
-        // times on the clock Messages chose; the games named by hand.
+        // Restore voice, language and clock settings before drawing the window.
         layout.voice.apply();
-        layout.prefs.apply_clock();
+        layout.prefs.apply_language();
         yapfast_core::discord::set_custom_games(&layout.prefs.game_executables);
         layout.prefs.apply_blocked_games();
         client.share_typing = layout.prefs.share_typing.unwrap_or(true);
@@ -405,6 +404,7 @@ impl App {
             announce_updates: false,
             win: Window::new(crate::pictures::Pictures::new(fitter), theme_icons),
             pointed: Pointed::default(),
+            privacy: crate::privacy::Privacy::at_start(&layout.streamer_mode),
             layout,
             #[cfg(feature = "plugins")]
             plugin_ui: None,
@@ -478,7 +478,6 @@ impl App {
             server_dialogs: Default::default(),
             link_dialogs: Default::default(),
             away: Default::default(),
-            privacy: Default::default(),
             channel_screen: Default::default(),
             status: Default::default(),
             quick: Default::default(),

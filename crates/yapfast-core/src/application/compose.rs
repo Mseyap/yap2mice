@@ -118,13 +118,11 @@ impl Application {
         if self.state.preview
             || !in_server
             || query.is_empty()
-            || self
-                .state
-                .mention_suggestions()
-                .iter()
-                .filter(|candidate| !candidate.group)
-                .count()
-                >= MENTION_SUGGESTIONS
+            || mention::enough_member_prefixes(
+                &self.state.mention_candidates(),
+                &query,
+                MENTION_SUGGESTIONS,
+            )
             || !self.searched.insert(query.to_lowercase())
         {
             return vec![];
@@ -202,6 +200,9 @@ impl Application {
             item,
             author: message.author.clone(),
             body,
+            has_image: message.attachments.iter().any(|file| {
+                file.image && file.placement == chat::Placement::Message && !file.from_embed
+            }),
             emoji,
             ping: self.state.reply_ping,
         };
@@ -369,7 +370,19 @@ impl Application {
                 .flat_map(|set| set.emoji)
                 .filter(|emoji| emoji.usable)
                 .collect();
-            let wired = chat::wire_emoji(&wired, &native);
+            let mut wired = chat::wire_emoji(&wired, &native);
+            // A plugin that asked for the emoji this account can't use
+            // (FakeNitro's `locked_emoji`) sends them as Discord's markup too,
+            // with what this account can use first.
+            if self.unlocks_emoji() {
+                let others: Vec<chat::CustomEmoji> = self
+                    .emoji_sets_as(Some(room), true)
+                    .into_iter()
+                    .flat_map(|set| set.emoji)
+                    .filter(|emoji| !native.iter().any(|known| known.id == emoji.id))
+                    .collect();
+                wired = chat::wire_emoji(&wired, &others);
+            }
             if self.state.bypass.emoji {
                 let others: Vec<chat::CustomEmoji> =
                     Self::only_usable(self.emoji_sets_for(Some(room)))
@@ -573,6 +586,7 @@ impl Application {
                         item,
                         author,
                         body,
+                        has_image,
                         emoji,
                         ..
                     }) => Some(Reply {
@@ -590,6 +604,7 @@ impl Application {
                             .message(&item)
                             .and_then(|original| original.tag.clone()),
                         body,
+                        has_image,
                         emoji,
                         item: Some(item),
                     }),

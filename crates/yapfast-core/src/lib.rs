@@ -40,6 +40,8 @@ pub mod discord_audio;
 #[cfg(feature = "discord")]
 pub mod discord_link;
 #[cfg(feature = "discord")]
+pub mod discord_network;
+#[cfg(feature = "discord")]
 pub mod discord_text;
 #[cfg(feature = "discord")]
 mod discord_video;
@@ -52,6 +54,7 @@ pub mod encode;
 #[cfg(feature = "matrix")]
 pub mod experiment;
 pub mod frames;
+pub mod i18n;
 pub mod keybinds;
 pub mod layout_file;
 pub mod leveling;

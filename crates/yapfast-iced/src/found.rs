@@ -23,6 +23,7 @@ use crate::{
     style::hex,
     timeline::{LINE_HEIGHT, Laid},
 };
+use yapfast_core::i18n::{self, tr};
 
 /// Its pictures' gallery at its widest, its text at its most lines, its
 /// avatar.
@@ -120,7 +121,7 @@ pub fn found_card<'a>(
     let Some(jump) = jump else {
         return card.into();
     };
-    let jump_button = container(controls::action(theme, "Jump", Kind::Plain, Some(jump)).small())
+    let jump_button = container(controls::action(theme, tr("Jump"), Kind::Plain, Some(jump)).small())
         .width(Length::Fill)
         .padding(8)
         .align_x(Alignment::End);
@@ -145,10 +146,13 @@ pub fn found_words<'a>(
         words = words.push(
             container(
                 row![
-                    elide(message.author.clone())
-                        .size(theme.type_size("names", 15.0))
-                        .font(theme.font("names", SEMIBOLD))
-                        .color(name_ink),
+                    ctx.cover(
+                        crate::privacy::Detail::DisplayNames,
+                        elide(message.author.as_str())
+                            .size(theme.type_size("names", 15.0))
+                            .font(theme.font("names", SEMIBOLD))
+                            .color(name_ink)
+                    ),
                     elide(found.when.as_str())
                         .size(theme.type_size("time", 12.0))
                         .font(theme.font("time", crate::fonts::REGULAR))
@@ -171,7 +175,8 @@ pub fn found_words<'a>(
                 ink: theme.text,
             },
         );
-        words = words.push(container(body).max_height(LINE_HEIGHT * lines).clip(true));
+        words = words
+            .push(ctx.cover_message(container(body).max_height(LINE_HEIGHT * lines).clip(true)));
     }
     // Its stickers: each picture, small, when it's already here, or else
     // its name, so a message of a sticker alone isn't an empty card.
@@ -180,18 +185,24 @@ pub fn found_words<'a>(
         .iter()
         .filter(|attachment| attachment.placement == Placement::Sticker)
     {
-        words = words.push(match sticker.preview.as_ref() {
-            Some(picture) => ctx.shot(
-                Shot::new(Some(picture), iced::Size::new(STICKER, STICKER))
-                    .animation_kind(crate::layout::AnimationKind::Sticker)
-                    .fit(crate::media::Fit::Contain)
-                    .bare(),
+        words = words.push(
+            ctx.private_shape(
+                crate::privacy::Detail::Messages,
+                match sticker.preview.as_ref() {
+                    Some(picture) => ctx.shot(
+                        Shot::new(Some(picture), iced::Size::new(STICKER, STICKER))
+                            .animation_kind(crate::layout::AnimationKind::Sticker)
+                            .fit(crate::media::Fit::Contain)
+                            .bare(),
+                    ),
+                    None => elide(i18n::fill(tr("Sticker: {}"), &[&sticker.name]))
+                        .size(14)
+                        .color(theme.secondary)
+                        .into(),
+                },
+                crate::message::PICTURE_RADIUS,
             ),
-            None => elide(format!("Sticker: {}", sticker.name))
-                .size(14)
-                .color(theme.secondary)
-                .into(),
-        });
+        );
     }
     let gallery = Gallery::of(
         &message.attachments[..message.attachments.len().min(FOUND_PICTURES + 4)],
@@ -224,7 +235,14 @@ pub fn found_words<'a>(
             };
             cells = cells.push(controls::placed(shot, cell.x, cell.y));
         }
-        words = words.push(container(cells).padding(Padding::ZERO.top(4)));
+        words = words.push(
+            container(ctx.private_shape(
+                crate::privacy::Detail::Messages,
+                cells,
+                crate::message::PICTURE_RADIUS,
+            ))
+            .padding(Padding::ZERO.top(4)),
+        );
     }
     // Nothing is done in it: a click on it goes to the card.
     if let Some(poll) = &message.poll {
@@ -243,7 +261,7 @@ pub fn found_words<'a>(
         words = words.push(
             row![
                 ctx.look.glyph(Icon::File, 14, theme.muted),
-                elide(files.join(", ")).size(13).color(theme.muted),
+                ctx.cover_message(elide(files.join(", ")).size(13).color(theme.muted)),
             ]
             .spacing(6)
             .align_y(Alignment::Center),

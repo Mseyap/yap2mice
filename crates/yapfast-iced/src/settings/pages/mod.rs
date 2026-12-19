@@ -8,6 +8,7 @@ use iced::{
 };
 use yapfast_core::{
     application::Action,
+    i18n::Language,
     sounds::{Sound, SoundSet},
 };
 
@@ -71,6 +72,8 @@ const ANIMATES: [Animate; 4] = [
 /// the slider was let go, when it's kept).
 #[derive(Clone, Debug)]
 pub enum Pref {
+    /// None follows the system.
+    Language(Option<Language>),
     TimeFormat(Option<bool>),
     Seconds(bool),
     DateFormat(usize),
@@ -97,6 +100,7 @@ pub enum Pref {
     DmSearchSwitcher(bool),
     BoostGems(bool),
     BoostGoal(bool),
+    PlainFolderIcons(bool),
     ShareTyping(bool),
     ReplyPing(bool),
     StripTracking(bool),
@@ -127,6 +131,7 @@ pub enum Pref {
     GpuRendering(bool),
     GpuEncoding(bool),
     EnhancedLivePreview(bool),
+    HideShareCursor(bool),
     CloseToTray(bool),
     MultipleWindows(bool),
     LogLevel(yapfast_core::logging::LogLevel),
@@ -260,6 +265,15 @@ impl Settings {
     pub(in crate::settings) fn pref(&mut self, pref: Pref, cx: &mut Cx<'_>) {
         let prefs = &mut cx.layout.prefs;
         match pref {
+            Pref::Language(language) => {
+                let chosen = language.map(Language::code);
+                self.open = None;
+                prefs.interface_language = chosen.map(str::to_owned);
+                // Every text, and the order and words of dates and times.
+                prefs.apply_language();
+                cx.keep("interface_language", chosen);
+                cx.request(Request::Changed(Shown::Language));
+            }
             Pref::LogLevel(level) => {
                 self.open = None;
                 prefs.log_level = Some(level);
@@ -377,6 +391,11 @@ impl Settings {
             Pref::BoostGoal(on) => {
                 prefs.boost_goal = Some(on);
                 cx.keep("boost_goal", on);
+                cx.request(Request::Changed(Shown::Sidebar));
+            }
+            Pref::PlainFolderIcons(on) => {
+                prefs.plain_folder_icons = on;
+                cx.keep("plain_folder_icons", on);
                 cx.request(Request::Changed(Shown::Sidebar));
             }
             Pref::ShareTyping(on) => {
@@ -535,6 +554,11 @@ impl Settings {
                 cx.layout.voice.enhanced_live_preview = on;
                 yapfast_core::stream_worker::set_enhanced_preview(on);
                 cx.keep("enhanced_live_preview", on);
+            }
+            Pref::HideShareCursor(on) => {
+                cx.layout.voice.hide_share_cursor = on;
+                yapfast_core::stream_worker::set_hide_cursor(on);
+                cx.keep("hide_share_cursor", on);
             }
             Pref::CloseToTray(on) => {
                 prefs.close_to_tray = Some(on);
@@ -790,7 +814,7 @@ impl<'a> Page<'a> {
     }
 
     /// A setting's row with a switch that flips a preference.
-    fn flip(self, key: Key, on: bool, make: fn(bool) -> Pref) -> Element<'a, Message> {
+    pub(super) fn flip(self, key: Key, on: bool, make: fn(bool) -> Pref) -> Element<'a, Message> {
         self.switch(key, on, Some(pref(make(!on))))
             .view(self.cx.look)
     }

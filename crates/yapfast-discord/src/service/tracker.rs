@@ -383,10 +383,11 @@ impl Tracker {
             if let Some(details) = thread.thread.as_deref_mut() {
                 details.leave();
             }
-            server.threads.push(thread);
-            server
-                .threads
-                .sort_by_key(|thread| std::cmp::Reverse(thread.id.parse::<u64>().unwrap_or(0)));
+            // READY keeps newest first. Preserve the old stable order for equal keys.
+            let id = thread.id.parse::<u64>().unwrap_or(0);
+            let threads = Arc::make_mut(&mut server.threads);
+            let at = threads.partition_point(|known| known.id.parse::<u64>().unwrap_or(0) >= id);
+            threads.insert(at, thread);
         }
     }
 
@@ -1505,7 +1506,7 @@ impl Tracker {
             let guild: Arc<str> = Arc::from(server.id.as_str());
             let name: Arc<str> = Arc::from(server.name.as_str());
             let roles = self.my_roles.get(&server.id).map_or(&[][..], Vec::as_slice);
-            for channel in server.text_channels.iter().chain(&server.threads) {
+            for channel in server.text_channels.iter().chain(server.threads.iter()) {
                 if !selected(Some(&server.id), &channel.id)
                     || server.access(channel, &self.me, roles) == ready::Access::Hidden
                 {
@@ -1536,8 +1537,8 @@ impl Tracker {
         let found = server
             .text_channels
             .iter()
-            .chain(&server.voice_channels)
-            .chain(&server.threads)
+            .chain(server.voice_channels.iter())
+            .chain(server.threads.iter())
             .find(|known| known.id == channel)?;
         Some((server.name.clone(), found.name.clone()))
     }
@@ -2364,7 +2365,7 @@ impl Tracker {
             .filter_map(|server| names.timed_out_until(&server.id, &self.me));
         self.servers
             .iter()
-            .flat_map(|server| &server.threads)
+            .flat_map(|server| server.threads.iter())
             .filter_map(|thread| {
                 let details = thread.thread.as_deref()?;
                 let at = details.quiet_at(&thread.id);
@@ -4008,6 +4009,26 @@ mod tests {
         assert_eq!(server.my_timeout, None);
         assert_eq!(access(server), [ready::Access::Join; 2]);
         assert_eq!(tracker.next_quiet(now), None);
+    }
+
+    #[test]
+    fn restoring_threads_keeps_numeric_order_without_duplicates() {
+        let ready = json!({
+            "user": {"id": "1"},
+            "guilds": [{"id": "10", "properties": {"name": "Test", "owner_id": "1"},
+                "threads": [{"id":"9","type":11},{"id":"100","type":11},{"id":"20","type":11}]}]
+        });
+        let mut tracker = Tracker::from_ready("1".into(), &ready, Default::default());
+        let earlier = tracker.snapshot();
+        tracker.server_mut("10").unwrap().threads = Arc::default();
+        for id in ["9", "100", "20", "20"] {
+            tracker.keep_thread(&earlier.servers, "10", id);
+        }
+        let threads = &tracker.servers[0].threads;
+        assert_eq!(
+            threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["100", "20", "9"]
+        );
     }
 
     #[test]

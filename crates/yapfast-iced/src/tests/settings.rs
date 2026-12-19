@@ -1859,6 +1859,48 @@ fn preferences_are_kept_across_a_restart() {
     assert_eq!(start(&folder, true).layout.prefs.twelve_hour_clock, None);
 }
 
+/// The language chosen in Language & Time reads at once in the page itself and
+/// is kept under the key older versions wrote.
+#[test]
+fn the_language_chosen_in_language_and_time_changes_every_text_and_is_kept() {
+    let (mut app, folder) = preview();
+    open(&mut app, Section::LanguageTime);
+    assert!(shows(&app, "App language"));
+    interact(&mut app, |ui| {
+        ui.click("System language").expect("the language");
+    });
+    interact(&mut app, |ui| {
+        ui.click("Deutsch").expect("German");
+    });
+    assert_eq!(app.layout.prefs.interface_language.as_deref(), Some("de"));
+    assert!(shows(&app, "App-Sprache"), "the card's title in German");
+    assert!(!shows(&app, "App language"), "none left in English");
+    assert_eq!(stored(&folder)["interface_language"], "de");
+    let _ = app.update(crate::settings::pref_message(
+        crate::settings::Pref::TimeFormat(Some(true)),
+    ));
+    assert!(shows(&app, "Tag/Monat/Jahr"));
+    interact(&mut app, |ui| {
+        ui.click("Tag/Monat/Jahr").expect("the date format list");
+    });
+    interact(&mut app, |ui| {
+        ui.click("Monat/Tag/Jahr").expect("an explicit date order");
+    });
+    assert!(shows(&app, "Monat/Tag/Jahr"));
+    assert_eq!(stored(&folder)["date_format"], 1);
+    let mut app = start(&folder, true);
+    open(&mut app, Section::LanguageTime);
+    interact(&mut app, |ui| {
+        ui.click("Deutsch").expect("the saved language");
+    });
+    interact(&mut app, |ui| {
+        ui.click("Systemsprache").expect("follow the system again");
+    });
+    assert!(shows(&app, "System language"));
+    assert!(shows(&app, "Month/Day/Year"));
+    assert!(stored(&folder)["interface_language"].is_null());
+}
+
 /// Appearance's Show activity cards says what the member list's eye left:
 /// one click after the eye hid them shows them again.
 #[test]
@@ -3064,6 +3106,24 @@ fn a_cards_reset_puts_its_settings_back() {
     assert_eq!(app.layout.prefs.link_previews, Some(true));
     assert_eq!(stored(&folder)["collapse_long"], false);
     assert!(!shows(&app, "Reset"), "all at their defaults again");
+}
+
+#[test]
+fn hiding_the_cursor_when_sharing_is_saved_and_resets_to_visible() {
+    let (mut app, folder) = preview();
+    open(&mut app, Section::Voice);
+    assert!(!app.layout.voice.hide_share_cursor);
+    interact(&mut app, |ui| {
+        ui.click("Hide cursor when sharing").expect("the switch");
+    });
+    let saved: crate::layout::Voice = serde_json::from_value(stored(&folder)).unwrap();
+    assert!(saved.hide_share_cursor);
+    interact(&mut app, |ui| {
+        ui.click("Reset")
+            .expect("the Video and streams card's Reset");
+    });
+    assert!(!app.layout.voice.hide_share_cursor);
+    assert_eq!(stored(&folder)["hide_share_cursor"], false);
 }
 
 /// Voice's Advanced card is folded until its title is clicked, and what

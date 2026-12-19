@@ -9,8 +9,10 @@ cancel; in a channel this account may not write in, Discord's one bar
 saying so; on the strip over it, why it can't send (timed out until a
 time in the clock Settings chose, Discord disconnected) when it can't,
 and in a build with Matrix why a Matrix room can't be written in (this
-device not verified, or the room unencrypted and so read only). The
-field writes the core's
+device not verified, or the room unencrypted and so read only). When
+Discord stops reconnecting, a banner over the conversation or Friends
+explains why. It offers "Link again" if Discord rejected the login.
+The field writes the core's
 draft for the open room, which
 also tells the room this account is typing; its outline lightens while
 it has the keys. Enter sends, Shift+Enter breaks the line, Up in an
@@ -21,6 +23,9 @@ Shift held extends the selection, text selected with the pointer becomes
 the desktop's primary selection, and a middle click pastes it at the
 pointer, taking no autoscroll; the field that took the keys last, by any
 button, holds them alone.
+
+When replying to a message with an attached image, the reply bar shows
+an image icon in place of the reply arrow and keeps any caption.
 
 The eye button (Preview formatting) by a composer shows its draft above
 it, laid out as the timeline will show the message, by Discord's rules
@@ -71,9 +76,12 @@ field keeps vertical wheel input at its ends. Dragging a selection past the top 
 scrolls faster the farther the pointer moves, while extending the selection.
 Enter saves (the core asks whether to delete a message emptied), and Escape cancels.
 
-Over the field typed in last (`suggest.rs`), an `@` or `#` word suggests
-the people, roles and channels the core finds, and a `:name` word of two
-letters or more the emoji whose names hold it, a server's own first
+Over the field typed in last (`suggest.rs`), `@` suggests people and roles
+and `#` suggests channels. Typing any part of a name or username works,
+regardless of case. Within each group, matches at the start of a name,
+username or later word come first. For example, `@bo` finds Bob and
+Status Bot before Rainbow. A `:name` word of two letters or more suggests
+the emoji whose names hold it, a server's own first
 (`yapfast_core::emoji`). Up and Down
 light one, Tab, Enter or a click takes it, Escape closes them until the
 word is left.
@@ -131,7 +139,11 @@ with its search (a press nothing in it takes comes to the frame as
 `picker::kit`; each holds
 its layout while it shows and lets go of it, and of the pictures it made,
 when another shows or the picker closes, and the GIFs' and stickers'
-pictures are asked of the core only for the tiles in sight. The emoji
+pictures are asked of the core only for the tiles in sight. GIF preview
+loads run four at a time. Scrolling past a tile or closing the picker cancels
+its waiting work, including a favourite waiting for a thumbnail encoder.
+Downloads already started may finish, and obsolete results are discarded.
+The emoji
 grid holds a small tile for each emoji, thousands on a large account, that
 says where a server's emoji sits (`Application::emoji_shelves`); the emoji
 itself is made (`Application::emoji_maker`) only as its tile comes into

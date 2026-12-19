@@ -202,7 +202,7 @@ pub struct NewDm {
 pub enum DiscordLink {
     /// Yapfast is asking Discord for a code.
     Starting,
-    /// Discord is checking a pasted token.
+    /// Waiting for Discord to confirm the login, including the first Gateway READY.
     Checking,
     /// The code to scan, as the address it carries.
     Code(String),
@@ -699,6 +699,7 @@ pub enum Compose {
         item: String,
         author: String,
         body: String,
+        has_image: bool,
         emoji: Vec<chat::CustomEmoji>,
         /// Whether the reply notifies the person it replies to.
         ping: bool,
@@ -828,9 +829,8 @@ pub struct AppState {
     pub discord_accounts: Vec<chat::DiscordAccount>,
     pub discord_active: String,
     pub manage_accounts: Option<ManageAccounts>,
-    /// The account last unlinked was linked with a pasted token, whose
-    /// session in the app or browser it came from stays signed in, as the
-    /// sign-in screen says until linking starts again.
+    /// Yapfast skipped remote logout for the last account unlinked. The
+    /// sign-in screen explains why until linking starts again.
     pub discord_session_kept: bool,
     pub add_friend: Option<AddFriend>,
     /// A screen of the DM list open in place of a conversation.
@@ -1825,7 +1825,7 @@ impl AppState {
             return Vec::new();
         };
         let on_discord = Network::of(room) == Network::Discord;
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen = HashSet::new();
         let mut candidates = Vec::new();
         let listed = self
             .members
@@ -1853,7 +1853,7 @@ impl AppState {
         });
         for (id, name, username, avatar, color) in people.chain(authors) {
             let id = discord::sender_user(id).unwrap_or(id);
-            if id.is_empty() || name.is_empty() || !seen.insert(id.to_owned()) {
+            if id.is_empty() || name.is_empty() || !seen.insert(id) {
                 continue;
             }
             candidates.push(Candidate {
@@ -2430,6 +2430,10 @@ pub enum Action {
     /// Download pictures that show outside the state, such as the emoji
     /// picker's; see [`DiscordCommand::Pictures`].
     LoadPictures(Vec<String>),
+    /// Images requested by Discovery that no visible view needs anymore.
+    ReleasePictures(Vec<String>),
+    /// The window is away. Offscreen previews may be decoded again.
+    ReleasePreviews,
     /// Download pictures the emoji picker shows or is about to, nearest
     /// first, ahead of those it asked for before: one already on its way moves
     /// up rather than going twice. Nothing on screen changes until they come.
@@ -2890,6 +2894,7 @@ pub enum Action {
         kind: chat::ChannelKind,
         settings: chat::ChannelSettings,
     },
+    SaveThreadTags(Vec<String>),
     CloseChannelDialog,
     /// Ask before leaving a Discord server, by its server id, or a group
     /// DM, by its room id; tick or untick leaving the group without telling
@@ -3406,14 +3411,10 @@ pub struct Application {
     samples: HashMap<String, Vec<Arc<ChatMessage>>>,
     /// How often this device added each reaction.
     reaction_uses: HashMap<String, u32>,
-    /// Pictures asked for once; they aren't asked for again.
+    /// Pictures still wanted, including downloads in flight. A late result
+    /// for a released URL can be discarded without remembering cancellations.
     requested_pictures: HashSet<String>,
-    /// Custom emoji pictures the picker asked for and let go of before they
-    /// came: their downloads were called off, and one that comes all the same
-    /// isn't kept.
-    let_go_emoji: HashSet<String>,
-    /// The profile cards' own large pictures in `AppState::pictures`: their
-    /// effects', frames' and moving banners'.
+    /// Large pictures requested for profile cards: effects, frames and banners.
     effect_pictures: Vec<String>,
     viewer_request: u64,
     /// Forwards sent, until each conversation they went to answers.
@@ -3550,8 +3551,8 @@ pub struct Application {
     aside_visible: Vec<String>,
     /// The newest side-thread message confirmed visible by the viewport.
     aside_latest_visible: Option<String>,
-    /// The thread beside's timeline as its pictures were last asked for.
-    pictured_aside: Arc<Vec<Arc<ChatMessage>>>,
+    /// Compare timeline identities without keeping a closed thread's previews alive.
+    pictured_aside: std::sync::Weak<Vec<Arc<ChatMessage>>>,
     /// [`AppState::list_changes`], the navigation and the selected room
     /// when the pictures of the rooms in scope were last asked for: those
     /// rooms are the same until one of them changes.
@@ -3599,6 +3600,9 @@ pub struct Application {
 enum SentDraft {
     /// Clear the composer on acknowledgement only if it still has this text.
     Visible(String),
+    /// A sticker's replacement text was never in the composer.
+    #[cfg(feature = "plugins")]
+    Separate,
     /// A hold already emptied the composer. Recover the original on failure.
     #[cfg(feature = "plugins")]
     Cleared(String),
@@ -4263,41 +4267,67 @@ impl Application {
         effects
     }
 
-    /// Lets a profile effect's, frame's or moving banner's pictures go with
-    /// its card, rather than with the next trim: each is about the size of
-    /// the card, as much as a few hundred avatars.
+    /// Track the card's still banner from the request onwards, so a late
+    /// download can't put it back after the card closes. Server banners use
+    /// the same CDN path, but have their own lifetime.
     fn let_go_of_effect_pictures(&mut self) {
+        let state = &mut self.state;
+        let views = || state.profile.iter().chain(&state.panel_profile);
+        let banners = || {
+            views().filter_map(|view| state.cosmetics.background(view.profile.banner.as_deref()))
+        };
+        for banner in banners() {
+            if !self.effect_pictures.iter().any(|url| url == banner) {
+                self.effect_pictures.push(banner.to_owned());
+            }
+        }
         if self.effect_pictures.is_empty() {
             return;
         }
-        let state = &self.state;
-        let views = || state.profile.iter().chain(&state.panel_profile);
-        let mut shown: Vec<&str> = views()
-            .filter_map(|view| view.profile.effect.as_deref())
-            .filter_map(|sku| {
-                state
-                    .profile_effects
-                    .iter()
-                    .find(|effect| effect.sku == sku)
-            })
-            .flat_map(|effect| effect.pictures())
-            .collect();
-        shown.extend(
-            views().flat_map(|view| view.profile.frame.iter().map(|layer| layer.src.as_str())),
-        );
-        let banners: Vec<String> = views()
-            .filter_map(|view| view.profile.banner.as_deref())
-            .filter_map(chat::moving_banner)
-            .collect();
-        let (kept, gone): (Vec<String>, Vec<String>) = std::mem::take(&mut self.effect_pictures)
-            .into_iter()
-            .partition(|url| shown.contains(&url.as_str()) || banners.contains(url));
-        self.effect_pictures = kept;
-        for url in &gone {
-            self.state.pictures.remove(url);
-            self.requested_pictures.remove(url);
-        }
-        if !gone.is_empty() {
+        let before = state.pictures.len();
+        self.effect_pictures.retain(|url| {
+            let shown = views().any(|view| {
+                let profile = &view.profile;
+                let banner = state.cosmetics.background(profile.banner.as_deref());
+                banner == Some(url.as_str())
+                    || (url.contains(".gif?")
+                        && banner.and_then(chat::moving_banner).as_ref() == Some(url))
+                    || profile.frame.iter().any(|layer| layer.src == *url)
+                    || profile
+                        .effect
+                        .as_deref()
+                        .and_then(|sku| {
+                            state
+                                .profile_effects
+                                .iter()
+                                .find(|effect| effect.sku == sku)
+                        })
+                        .is_some_and(|effect| effect.pictures().any(|src| src == url))
+            });
+            if shown {
+                return true;
+            }
+            // The account and its editor may still show the same banner.
+            let shared = state
+                .account_profile
+                .as_ref()
+                .and_then(|profile| profile.banner.as_ref())
+                == Some(url)
+                || state
+                    .profile_editor
+                    .as_ref()
+                    .and_then(|editor| editor.profile.as_ref())
+                    .is_some_and(|profile| {
+                        profile.banner.as_ref() == Some(url)
+                            || profile.fallback.banner.as_ref() == Some(url)
+                    });
+            if !shared {
+                state.pictures.remove(url);
+                self.requested_pictures.remove(url);
+            }
+            false
+        });
+        if self.state.pictures.len() != before {
             self.state.picture_changes += 1;
         }
     }
@@ -4331,7 +4361,6 @@ impl Application {
         for url in pictures_on_screen(state, timeline, false, rooms_changed) {
             if !self.requested_pictures.contains(url) {
                 self.requested_pictures.insert(url.to_owned());
-                self.let_go_emoji.remove(url);
                 wanted.push(url.to_owned());
             }
         }
@@ -4345,16 +4374,15 @@ impl Application {
         }
         // The thread beside is short, and shows its custom emoji whole.
         if let Some(aside) = &self.state.aside
-            && !Arc::ptr_eq(&self.pictured_aside, &aside.messages)
+            && self.pictured_aside.as_ptr() != Arc::as_ptr(&aside.messages)
         {
             for url in pictures_on_screen(state, &aside.messages, false, false) {
                 if !self.requested_pictures.contains(url) {
                     self.requested_pictures.insert(url.to_owned());
-                    self.let_go_emoji.remove(url);
                     wanted.push(url.to_owned());
                 }
             }
-            self.pictured_aside = aside.messages.clone();
+            self.pictured_aside = Arc::downgrade(&aside.messages);
         }
         (!wanted.is_empty()).then_some(Effect::Backend(Command::Discord(DiscordCommand::Pictures(
             wanted,
@@ -4473,7 +4501,6 @@ impl Application {
             .cloned()
             .collect();
         self.requested_pictures.retain(|url| kept(url));
-        self.let_go_emoji.extend(called_off.iter().cloned());
         self.emoji_pictures = self
             .state
             .pictures
@@ -4493,6 +4520,16 @@ impl Application {
         ))]
     }
 
+    fn release_pictures(&mut self, mut urls: Vec<String>) -> Vec<Effect> {
+        let before = self.state.pictures.len();
+        urls.retain(|url| {
+            let requested = self.requested_pictures.remove(url);
+            self.state.pictures.remove(url).is_none() && requested
+        });
+        self.state.picture_changes += u64::from(self.state.pictures.len() != before);
+        Self::call_off_pictures(urls)
+    }
+
     /// Keeps a picture that arrived, and once more than [`KEPT_PICTURES`]
     /// have, forgets those off screen, which are asked for again when they
     /// show. So that pictures on screen don't make it go through them each
@@ -4501,12 +4538,6 @@ impl Application {
     /// small. They don't count towards when the others go, or the emoji of a
     /// few servers would let thousands of avatars pile up.
     fn keep_picture(&mut self, url: String, picture: Arc<Picture>) {
-        // A late result for a closed picker or avatar viewer shows nowhere.
-        if self.let_go_emoji.remove(&url)
-            || (url.ends_with(chat::VIEW_AVATAR) && !self.requested_pictures.contains(&url))
-        {
-            return;
-        }
         let emoji = is_custom_emoji(&url);
         // A card's own large pictures go with it.
         if url.ends_with(chat::EFFECT_PICTURE)
@@ -4947,17 +4978,21 @@ impl Application {
             Action::Later => self.later(),
             Action::JumpToPresent => self.jump_to_present(),
             Action::LoadPictures(urls) => self.load_pictures(urls),
-            Action::LoadPicturesFirst(urls) => self.load_pictures_first(urls),
-            Action::ReleaseAvatarPicture(url) if url.ends_with(chat::VIEW_AVATAR) => {
-                let requested = self.requested_pictures.remove(&url);
-                if self.state.pictures.remove(&url).is_some() {
-                    self.state.picture_changes += 1;
-                    vec![]
-                } else if requested {
-                    Self::call_off_pictures(vec![url])
+            Action::ReleasePictures(urls) => self.release_pictures(urls),
+            Action::ReleasePreviews => {
+                if self.state.discord_linked {
+                    vec![Effect::Backend(Command::Discord(
+                        DiscordCommand::ReleasePreviews,
+                    ))]
                 } else {
                     vec![]
                 }
+            }
+            Action::LoadPicturesFirst(urls) | Action::WantedPictures(urls) => {
+                self.load_pictures_first(urls)
+            }
+            Action::ReleaseAvatarPicture(url) if url.ends_with(chat::VIEW_AVATAR) => {
+                self.release_pictures(vec![url])
             }
             Action::ReleaseAvatarPicture(_) => vec![],
             Action::UnloadEmojiPictures => self.unload_emoji_pictures(),
@@ -5129,7 +5164,6 @@ impl Application {
             Action::PickSticker(id) => self.pick_sticker(id),
             Action::FavoriteSticker(id) => self.favorite_sticker(id),
             Action::FavoriteEmoji(key) => self.favorite_emoji(key),
-            Action::WantedPictures(urls) => self.wanted_pictures(urls),
             Action::CloseGifs => self.close_gifs(),
             Action::SearchGifs(query) => self.search_gifs(query),
             Action::ShowGifs(view) => self.show_gifs(view),
@@ -5339,8 +5373,19 @@ impl Application {
             Action::OpenChannelSettings(room) => self.open_channel_settings(room),
             Action::ChannelSettings(input) => self.channel_input(input),
             Action::SaveChannel { kind, settings } => self.save_channel(kind, settings),
+            Action::SaveThreadTags(tags) => self.save_thread_edit(String::new(), tags),
             Action::CloseChannelDialog => {
-                self.state.channel_dialog = None;
+                if self.state.channel_dialog.as_ref().is_none_or(|dialog| {
+                    !dialog.saving
+                        || !matches!(
+                            dialog.ask,
+                            ChannelAsk::EditThread(_)
+                                | ChannelAsk::EditThreadTags(_)
+                                | ChannelAsk::ArchiveThread { .. }
+                        )
+                }) {
+                    self.state.channel_dialog = None;
+                }
                 vec![]
             }
             Action::AskLeaveServer(server) => self.ask_leave(server),
@@ -6104,7 +6149,11 @@ impl Application {
                     viewer.pictures.insert(index, Some(picture));
                 }
             }
-            Event::Picture { url, picture } => self.keep_picture(url, picture),
+            Event::Picture { url, picture } => {
+                if self.requested_pictures.contains(&url) {
+                    self.keep_picture(url, picture);
+                }
+            }
             Event::Video(video) => {
                 self.state.video = video.filter(|video| self.state.shows_room(&video.room));
             }
@@ -6454,7 +6503,7 @@ impl Application {
             Event::ChannelLoaded { room, result } => self.channel_settings_loaded(&room, result),
             Event::ChannelSaved(result) => {
                 if !self.channel_settings_saved(&result) {
-                    self.channel_saved(result);
+                    return self.channel_saved(result);
                 }
             }
             Event::OverwritesChanged { room, result } => self.overwrites_changed(room, result),
@@ -6967,11 +7016,14 @@ impl Application {
         if let Some(snapshot) = &self.discord {
             use std::hash::Hash;
             let (here, nitro, external) = self.emoji_rules(snapshot, self.state.selected.as_deref());
-            (here, nitro, external, self.state.bypass.emoji).hash(&mut hasher);
+            let unlock = self.unlocks_emoji();
+            (here, nitro, external, self.state.bypass.emoji, unlock).hash(&mut hasher);
             for server in &snapshot.servers {
                 (&server.id, &server.name, &server.icon).hash(&mut hasher);
-                for emoji in server.emojis.iter().filter(|emoji| emoji.available) {
-                    (&emoji.id, &emoji.name, emoji.animated).hash(&mut hasher);
+                for emoji in server.emojis.iter() {
+                    if emoji.available || unlock {
+                        (&emoji.id, &emoji.name, emoji.animated, emoji.available).hash(&mut hasher);
+                    }
                 }
             }
         }
@@ -7014,6 +7066,67 @@ impl Application {
     /// emoji switch makes the others go as links to their pictures. `false`
     /// gives what Discord itself takes as emoji.
     fn emoji_sets_with(&self, room: Option<&str>, bypass: bool) -> Vec<chat::EmojiSet> {
+        self.emoji_sets_built(room, bypass, false)
+    }
+
+    /// Each server's custom emoji as the message composer offers them in
+    /// `room`: as [`Self::emoji_sets_for`], and while a plugin asked for
+    /// them (`ui.picker_options` `locked_emoji`, FakeNitro's), those this
+    /// account can't use there offered as usable too, with those a server's
+    /// boosts no longer cover, as Discord's client offers them with
+    /// FakeNitro. A send then names them to the plugin
+    /// ([`Self::locked_emoji_in`]). Reactions, a status and a poll keep
+    /// [`Self::emoji_sets_for`].
+    pub fn chat_emoji_sets_for(&self, room: Option<&str>) -> Vec<chat::EmojiSet> {
+        let unlock = self.unlocks_emoji();
+        let mut sets = self.emoji_sets_as(room, unlock);
+        if unlock {
+            for emoji in sets.iter_mut().flat_map(|set| &mut set.emoji) {
+                emoji.usable = true;
+            }
+        }
+        sets
+    }
+
+    /// The custom emoji the composer offers in the selected room
+    /// ([`Self::chat_emoji_sets_for`]) that may be sent there, which the `:`
+    /// suggestions offer.
+    pub fn chat_usable_emoji(&self) -> Vec<chat::EmojiSet> {
+        Self::only_usable(self.chat_emoji_sets_for(self.state.selected.as_deref()))
+    }
+
+    /// Whether a running plugin asked for the emoji this account can't use to
+    /// be offered (`ui.picker_options` `locked_emoji`).
+    pub fn unlocks_emoji(&self) -> bool {
+        #[cfg(feature = "plugins")]
+        return self.plugin_picker().locked_emoji == Some(true);
+        #[cfg(not(feature = "plugins"))]
+        false
+    }
+
+    /// Whether a running plugin asked for the stickers this account can't
+    /// send to be offered (`ui.picker_options` `locked_stickers`).
+    pub fn unlocks_stickers(&self) -> bool {
+        #[cfg(feature = "plugins")]
+        return self.plugin_picker().locked_stickers == Some(true);
+        #[cfg(not(feature = "plugins"))]
+        false
+    }
+
+    /// Each server's custom emoji, each saying whether this account may use
+    /// it in `room`; `unlock` lists those this account can't use there too,
+    /// with those a server's boosts no longer cover.
+    fn emoji_sets_as(&self, room: Option<&str>, unlock: bool) -> Vec<chat::EmojiSet> {
+        self.emoji_sets_built(room, self.state.bypass.emoji, unlock)
+    }
+
+    /// [`Self::emoji_sets_for`]'s sets, made with `bypass` and `unlock`.
+    fn emoji_sets_built(
+        &self,
+        room: Option<&str>,
+        bypass: bool,
+        unlock: bool,
+    ) -> Vec<chat::EmojiSet> {
         #[cfg(feature = "discord")]
         if let Some(snapshot) = &self.discord {
             let (here, nitro, external) = self.emoji_rules(snapshot, room);
@@ -7030,7 +7143,7 @@ impl Application {
                         emoji: server
                             .emojis
                             .iter()
-                            .filter(|emoji| emoji.available)
+                            .filter(|emoji| emoji.available || unlock)
                             .map(|emoji| emoji_made(emoji, ours, nitro, external, bypass))
                             .collect(),
                     }
@@ -7038,7 +7151,7 @@ impl Application {
                 .filter(|set| !set.emoji.is_empty())
                 .collect();
         }
-        let _ = (room, bypass);
+        let _ = (room, bypass, unlock);
         vec![]
     }
 
@@ -7069,7 +7182,8 @@ impl Application {
         #[cfg(feature = "discord")]
         if let Some(snapshot) = &self.discord {
             let (here, nitro, external) = self.emoji_rules(snapshot, self.state.selected.as_deref());
-            let bypass = self.state.bypass.emoji;
+            let unlock = self.unlocks_emoji();
+            let bypass = self.state.bypass.emoji || unlock;
             let (hidden, usable_only) = self.emoji_left_out();
             let mut servers: Vec<_> = snapshot
                 .servers
@@ -7085,7 +7199,7 @@ impl Application {
                     let ours = Some(server.id.as_str()) == here;
                     let mut emoji = Vec::new();
                     for (index, one) in server.emojis.iter().enumerate() {
-                        if !one.available
+                        if !(one.available || unlock)
                             || usable_only && !emoji_made(one, ours, nitro, external, bypass).usable
                         {
                             continue;
@@ -7120,11 +7234,12 @@ impl Application {
             .discord
             .as_ref()
             .map(|snapshot| (snapshot, self.emoji_rules(snapshot, self.state.selected.as_deref())));
-        let bypass = self.state.bypass.emoji;
+        let unlock = self.unlocks_emoji();
+        let bypass = self.state.bypass.emoji || unlock;
         move |place, emoji| {
             let &(snapshot, (here, nitro, external)) = rules.as_ref()?;
             let server = snapshot.servers.get(place)?;
-            let one = server.emojis.get(emoji).filter(|one| one.available)?;
+            let one = server.emojis.get(emoji).filter(|one| one.available || unlock)?;
             let ours = Some(server.id.as_str()) == here;
             Some(emoji_made(one, ours, nitro, external, bypass))
         }
@@ -7142,7 +7257,8 @@ impl Application {
         #[cfg(feature = "discord")]
         if let Some(snapshot) = &self.discord {
             let (here, nitro, external) = self.emoji_rules(snapshot, self.state.selected.as_deref());
-            let bypass = self.state.bypass.emoji;
+            let unlock = self.unlocks_emoji();
+            let bypass = self.state.bypass.emoji || unlock;
             let (hidden, usable_only) = self.emoji_left_out();
             let mut servers: Vec<_> = snapshot
                 .servers
@@ -7159,7 +7275,7 @@ impl Application {
                         .emojis
                         .iter()
                         .filter(|one| {
-                            one.available
+                            (one.available || unlock)
                                 && (needle.is_empty()
                                     || one
                                         .name
@@ -7176,6 +7292,31 @@ impl Application {
         Vec::new()
     }
 
+    /// Whether this account may use a server's custom emoji in `room`, as
+    /// Discord's client has it: one its server's boosts no longer cover
+    /// never; the room's own server's without Nitro if it is still; another
+    /// server's with Nitro, and in a server's channel Use External Emojis
+    /// too.
+    #[cfg(feature = "discord")]
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    fn emoji_rule(
+        &self,
+        room: Option<&str>,
+    ) -> impl Fn(&str, &yapfast_discord::ready::Emoji) -> bool {
+        let here = room
+            .and_then(discord::parse_room)
+            .map(|(guild, _)| guild.to_owned());
+        let nitro = self.discord_nitro();
+        let external = nitro && self.may_use_external_in(room, chat::Permission::UseExternalEmojis);
+        move |server: &str, emoji: &yapfast_discord::ready::Emoji| {
+            emoji.available
+                && if here.as_deref() == Some(server) {
+                    nitro || !emoji.animated
+                } else {
+                    external
+                }
+        }
+    }
     /// Emoji in the timeline and thread rows reported by the UI's viewports.
     /// Those reports already include their short scroll margins. Animation
     /// pins must not cover the entire loaded history: picker downloads could
@@ -7256,6 +7397,7 @@ impl Application {
         Self::only_usable(self.emoji_sets_with(Some(room), false))
     }
 
+    /// `sets` with the emoji that may be used alone, and no set left empty.
     fn only_usable(sets: Vec<chat::EmojiSet>) -> Vec<chat::EmojiSet> {
         sets.into_iter()
             .map(|set| chat::EmojiSet {
@@ -7336,23 +7478,6 @@ impl Application {
             }
         }
         frequent
-    }
-
-    /// Asks for the pictures a picker draws that are not on screen.
-    fn wanted_pictures(&self, urls: Vec<String>) -> Vec<Effect> {
-        // What the window has needs no asking; one that failed is asked for
-        // again the next time a picker lays its rail out, rather than staying
-        // missing for the session.
-        let urls: Vec<String> = urls
-            .into_iter()
-            .filter(|url| !url.is_empty() && !self.state.pictures.contains_key(url))
-            .collect();
-        if urls.is_empty() {
-            return vec![];
-        }
-        vec![Effect::Backend(Command::Discord(DiscordCommand::Pictures(
-            urls,
-        )))]
     }
 
     /// An emoji's star: puts it among the Discord account's favourites, last,
