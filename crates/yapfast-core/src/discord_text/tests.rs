@@ -1559,6 +1559,7 @@ async fn a_file_marked_as_a_spoiler_arrives_as_one() {
                 path,
                 spoiler: true,
                 clip: false,
+                remote_url: None,
             }],
         },
         Ok(&discord),

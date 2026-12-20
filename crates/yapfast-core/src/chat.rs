@@ -478,6 +478,23 @@ pub struct OutgoingFile {
     /// Goes to Discord as a clip, which it takes larger than a file: see the
     /// clips switch, [`Bypass::clips`].
     pub clip: bool,
+    /// A picture at this address, downloaded and sent instead of reading
+    /// `path`: a free emoji's picture, sent as a small attachment.
+    pub remote_url: Option<String>,
+}
+
+impl OutgoingFile {
+    /// A file at an address, sent as `name` once its bytes come: how a free
+    /// emoji goes as a small picture.
+    pub fn remote(name: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            path: PathBuf::new(),
+            name: name.into(),
+            spoiler: false,
+            clip: false,
+            remote_url: Some(url.into()),
+        }
+    }
 }
 
 impl From<&Staged> for OutgoingFile {
@@ -487,6 +504,7 @@ impl From<&Staged> for OutgoingFile {
             name: file.name.clone(),
             spoiler: file.spoiler,
             clip: false,
+            remote_url: None,
         }
     }
 }
@@ -502,6 +520,7 @@ impl From<PathBuf> for OutgoingFile {
             path,
             spoiler: false,
             clip: false,
+            remote_url: None,
         }
     }
 }
@@ -526,9 +545,8 @@ pub fn can_clip(_name: &str) -> bool {
 /// only what Yapfast sends; people on other clients see ordinary messages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bypass {
-    /// Emoji from any server, animated ones too, go as links to their
-    /// pictures, which Discord shows as the pictures, where it would send them
-    /// as plain text.
+    /// Emoji from any server, animated ones too, go as small picture
+    /// attachments where Discord would send them as plain text.
     pub emoji: bool,
     /// Stickers from any server go as their pictures, where Discord refuses
     /// them.
@@ -1858,13 +1876,24 @@ pub fn link_emoji(text: &str, others: &[CustomEmoji]) -> String {
     replace_emoji(text, others, |emoji, _| emoji.picture.clone())
 }
 
+/// `text` with each `:name:` of an emoji in `emoji`, outside code, taken
+/// out, and each emoji it took, in the order it took them.
+pub fn take_emoji(text: &str, emoji: &[CustomEmoji]) -> (String, Vec<CustomEmoji>) {
+    let mut taken = Vec::new();
+    let out = replace_emoji(text, emoji, |found, _| {
+        taken.push(found.clone());
+        String::new()
+    });
+    (out, taken)
+}
+
 /// `text` with each `:name:` of an emoji in `emoji`, outside code, as
 /// `render` writes it. The `:name:` of one Discord already has as
 /// `<:name:id>` stays.
 fn replace_emoji(
     text: &str,
     emoji: &[CustomEmoji],
-    render: impl Fn(&CustomEmoji, &str) -> String,
+    mut render: impl FnMut(&CustomEmoji, &str) -> String,
 ) -> String {
     let mut out = String::with_capacity(text.len());
     let mut code = false;

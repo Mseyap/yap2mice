@@ -690,3 +690,83 @@ fn an_edit_leaves_a_name_two_mentioned_people_share_as_text() {
     let (_, body) = edit_command(app.dispatch(Action::SaveEdit));
     assert_eq!(body, "@Discord user and @Discord user!");
 }
+
+#[test]
+#[cfg(feature = "discord")]
+fn free_emoji_go_as_small_pictures_with_the_message() {
+    use yapfast_discord::{
+        marked::MarkedServer,
+        ready::{
+            Channel, Emoji, Server,
+            permission::{ATTACH_FILES, READ_MESSAGE_HISTORY, SEND_MESSAGES, VIEW_CHANNEL},
+        },
+        service::{Snapshot, Status},
+    };
+    let emoji = |id: &str, name: &str, animated| Emoji {
+        id: id.into(),
+        name: name.into(),
+        animated,
+        available: true,
+    };
+    let base = VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY | ATTACH_FILES;
+    let mut app = connected();
+    app.apply(discord_event(Snapshot {
+        status: Status::Online,
+        user_id: Some("1".into()),
+        servers: vec![
+            MarkedServer::from(Server {
+                id: "10".into(),
+                name: "Test".into(),
+                roles: std::collections::HashMap::from([("10".to_owned(), base)]).into(),
+                text_channels: vec![Channel {
+                    id: "21".into(),
+                    name: "general".into(),
+                    ..Default::default()
+                }],
+                emojis: vec![emoji("4", "pog", false)].into(),
+                ..Default::default()
+            }),
+            MarkedServer::from(Server {
+                id: "30".into(),
+                name: "Other".into(),
+                emojis: vec![emoji("5", "wave", false), emoji("6", "party", true)].into(),
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    }));
+    app.dispatch(Action::Navigate(Navigation::Server("discord:10".into())));
+    app.dispatch(Action::SelectRoom("discord:10:21".into()));
+    app.apply(Event::Timeline {
+        room: "discord:10:21".into(),
+        messages: timeline(vec![]),
+    });
+    app.dispatch(Action::SetBypass(chat::Bypass {
+        emoji: true,
+        ..Default::default()
+    }));
+    app.dispatch(Action::SetDraft(
+        "hi :wave: and :pog: and :party: :party:".into(),
+    ));
+    let Command::Send { body, files, .. } = send_command(app.dispatch(Action::Send)) else {
+        unreachable!()
+    };
+    // The emoji Discord takes goes as itself; the others leave the text and
+    // go as small pictures, repeated names numbered.
+    assert_eq!(body, "hi  and <:pog:4> and  ");
+    let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["wave.png", "party.gif", "party-2.gif"]);
+    let urls: Vec<_> = files
+        .iter()
+        .map(|file| file.remote_url.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://cdn.discordapp.com/emojis/5.png?size=64",
+            "https://cdn.discordapp.com/emojis/6.gif?size=64",
+            "https://cdn.discordapp.com/emojis/6.gif?size=64",
+        ]
+    );
+    assert!(files.iter().all(|file| file.path.as_os_str().is_empty()));
+}

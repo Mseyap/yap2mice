@@ -44,6 +44,9 @@ pub(super) struct PendingFile {
     spoiler: bool,
     /// Goes as a clip, which Discord takes larger.
     clip: bool,
+    /// A picture to download and send instead of reading `path`: a free
+    /// emoji's small picture.
+    remote_url: Option<String>,
 }
 
 /// Messages loaded with no gap between them, and what's known of what's
@@ -920,7 +923,21 @@ impl OpenChannel {
                      name,
                      spoiler,
                      clip,
+                     remote_url,
                  }| {
+                    if let Some(url) = remote_url {
+                        if name.is_empty() {
+                            return Err("Choose a file to send.");
+                        }
+                        return Ok(PendingFile {
+                            path: PathBuf::new(),
+                            name,
+                            size: 0,
+                            spoiler,
+                            clip: false,
+                            remote_url: Some(url),
+                        });
+                    }
                     let metadata =
                         std::fs::metadata(&path).map_err(|_| "Yapfast could not read a file.")?;
                     if !metadata.is_file() || name.is_empty() {
@@ -932,6 +949,7 @@ impl OpenChannel {
                         size: metadata.len(),
                         spoiler,
                         clip,
+                        remote_url: None,
                     })
                 },
             )
@@ -998,6 +1016,7 @@ impl OpenChannel {
                     file.spoiler,
                     file.clip,
                     file.size,
+                    file.remote_url.clone(),
                 )
             })
             .collect();
@@ -1016,7 +1035,7 @@ impl OpenChannel {
                     .await
                     .map_err(|error| error.to_string())
             } else {
-                match attached(files).await {
+                match attached(files, &discord).await {
                     Err(why) => Err(why),
                     Ok(files) => {
                         let progress = Mutex::new((0_u64, 0_u8, Instant::now()));
@@ -1026,7 +1045,11 @@ impl OpenChannel {
                             .send_files(&guild, &channel, &body, sending, files, move |bytes| {
                                 let (sent, shown, last) = &mut *progress.lock().unwrap();
                                 *sent += bytes;
-                                let percent = (*sent * 100 / total) as u8;
+                                let percent = if total == 0 {
+                                    100
+                                } else {
+                                    ((*sent).min(total) * 100 / total) as u8
+                                };
                                 if percent > *shown
                                     && (percent == 100
                                         || last.elapsed() >= Duration::from_millis(100))
@@ -2460,15 +2483,44 @@ fn clip_name(name: &str) -> String {
     format!("{stem}.mp4")
 }
 
+/// The largest picture a free emoji goes as: a 64 px PNG or GIF is a few
+/// kilobytes, and this leaves room for an animated one.
+const MAX_EMOJI_PICTURE_BYTES: usize = 4 * 1024 * 1024;
+
 /// A message's files as they upload: those going as clips are made into them
-/// first, and the rest are read as they go. Each is its path, name, whether
-/// it is a spoiler, whether it goes as a clip and its size.
+/// first, a free emoji's picture is downloaded, and the rest are read as they
+/// go. Each is its path, name, whether it is a spoiler, whether it goes as a
+/// clip, its size and, for a free emoji, the picture's address.
 async fn attached(
-    files: Vec<(std::path::PathBuf, String, bool, bool, u64)>,
+    files: Vec<(
+        std::path::PathBuf,
+        String,
+        bool,
+        bool,
+        u64,
+        Option<String>,
+    )>,
+    discord: &Discord,
 ) -> Result<Vec<yapfast_discord::api::Attached>, String> {
     use yapfast_discord::api::{Attached, Outgoing};
     let mut attached = Vec::with_capacity(files.len());
-    for (path, name, spoiler, clip, size) in files {
+    for (path, name, spoiler, clip, size, remote_url) in files {
+        if let Some(url) = remote_url {
+            let data = discord
+                .download(&url, MAX_EMOJI_PICTURE_BYTES)
+                .await
+                .map_err(|error| format!("Couldn't fetch the emoji: {error}"))?;
+            let size = data.len() as u64;
+            attached.push(Attached::Made {
+                file: Outgoing {
+                    name: upload_name(&name, spoiler),
+                    data,
+                    modified: None,
+                },
+                size,
+            });
+            continue;
+        }
         if !clip {
             attached.push(Attached::File {
                 name: upload_name(&name, spoiler),

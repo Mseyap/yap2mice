@@ -7062,9 +7062,9 @@ impl Application {
         self.emoji_sets_with(room, self.state.bypass.emoji)
     }
 
-    /// [`Self::emoji_sets_for`], with every emoji usable when `bypass` says so: the
-    /// emoji switch makes the others go as links to their pictures. `false`
-    /// gives what Discord itself takes as emoji.
+    /// [`Self::emoji_sets_for`], with every emoji usable when `bypass` says so:
+    /// the emoji switch makes the others go as small picture attachments.
+    /// `false` gives what Discord itself takes as emoji.
     fn emoji_sets_with(&self, room: Option<&str>, bypass: bool) -> Vec<chat::EmojiSet> {
         self.emoji_sets_built(room, bypass, false)
     }

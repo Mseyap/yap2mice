@@ -441,7 +441,7 @@ catalog! {
 
     // Messages: what goes in place of what Discord asks Nitro for.
     FreeEmoji in Bypasses: "Free emoji",
-        "Emoji from any server go as links to their pictures.",
+        "Emoji from any server go as small picture attachments.",
         "Discord shows the links as the pictures. Only what Yapfast sends changes: people on other clients see ordinary messages.",
         "nitro bypass";
     FreeStickers in Bypasses: "Free stickers",

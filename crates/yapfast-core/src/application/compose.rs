@@ -340,18 +340,23 @@ impl Application {
         })]
     }
 
-    /// What a message carries on the wire for text as typed in a room: links
-    /// without tracking, mentions and custom emoji written as Discord has them.
-    /// `kept` are mentioned too, after the room's own candidates, so a name
-    /// both know goes to the room's.
-    pub(super) fn outgoing_body(&self, room: &str, text: &str, kept: Vec<Candidate>) -> String {
+    /// Text as it goes on the wire, with mentions and custom emoji written as
+    /// Discord takes them, and the account's emoji the free emoji switch would
+    /// take from the text: `:name:`s this account can't send as emoji in the
+    /// room. Empty when the switch is off.
+    fn outgoing_wired(
+        &self,
+        room: &str,
+        text: &str,
+        kept: Vec<Candidate>,
+    ) -> (String, Vec<chat::CustomEmoji>) {
         let text = if self.state.strip_tracking {
             crate::links::without_tracking(text)
         } else {
             std::borrow::Cow::Borrowed(text)
         };
         if self.state.preview {
-            return text.into_owned();
+            return (text.into_owned(), Vec::new());
         }
         let mut candidates = if text.contains(['@', '#']) {
             self.state.mention_candidates_in(room)
@@ -361,9 +366,6 @@ impl Application {
         candidates.extend(kept);
         let wired = mention::wire(&text, &candidates);
         if Network::of(room) == Network::Discord && wired.contains(':') {
-            // What Discord takes as emoji goes as emoji; with the emoji
-            // switch on, the rest of the account's emoji go as links to their
-            // pictures, in place of the plain text Discord would show.
             let native: Vec<chat::CustomEmoji> = self
                 .native_emoji(room)
                 .into_iter()
@@ -389,13 +391,51 @@ impl Application {
                         .into_iter()
                         .flat_map(|set| set.emoji)
                         .collect();
-                chat::link_emoji(&wired, &others)
-            } else {
-                wired
+                return (wired, others);
             }
-        } else {
-            wired
         }
+        (wired, Vec::new())
+    }
+
+    /// What a message carries on the wire for text as typed in a room: links
+    /// without tracking, mentions and custom emoji written as Discord has them.
+    /// `kept` are mentioned too, after the room's own candidates, so a name
+    /// both know goes to the room's.
+    pub(super) fn outgoing_body(&self, room: &str, text: &str, kept: Vec<Candidate>) -> String {
+        let (wired, others) = self.outgoing_wired(room, text, kept);
+        if others.is_empty() {
+            wired
+        } else {
+            chat::link_emoji(&wired, &others)
+        }
+    }
+
+    /// [`Self::outgoing_body`] for a message being sent, with each free emoji
+    /// this account can't send as emoji as a small picture attachment instead
+    /// of a link, while the room takes files and the message has room for
+    /// them.
+    fn outgoing_message(
+        &self,
+        room: &str,
+        text: &str,
+        kept: Vec<Candidate>,
+        files: &[chat::OutgoingFile],
+    ) -> (String, Vec<chat::OutgoingFile>) {
+        let (wired, others) = self.outgoing_wired(room, text, kept);
+        if others.is_empty() {
+            return (wired, Vec::new());
+        }
+        let takes_files = self
+            .state
+            .rooms
+            .iter()
+            .any(|listed| listed.id == room && listed.can_attach);
+        let slots = chat::MAX_FILES.saturating_sub(files.len());
+        let (stripped, used) = chat::take_emoji(&wired, &others);
+        if self.state.preview || !takes_files || used.is_empty() || used.len() > slots {
+            return (chat::link_emoji(&wired, &others), Vec::new());
+        }
+        (stripped, emoji_files(used))
     }
 
     pub(super) fn unstage(&mut self, index: usize) -> Vec<Effect> {
@@ -564,7 +604,9 @@ impl Application {
             .filter(|_| Network::of(&id) == Network::Discord);
         let silent = silent_text.is_some();
         let text = silent_text.map_or(draft.as_str(), str::trim_start);
-        let body = self.outgoing_body(&id, text, Vec::new());
+        let (body, emoji_files) = self.outgoing_message(&id, text, Vec::new(), &files);
+        let mut files = files;
+        files.extend(emoji_files);
         if body.len() > chat::MAX_MESSAGE_BYTES {
             self.state.notice = Some("Keep messages under 16 KB.".into());
             return vec![];
@@ -861,5 +903,25 @@ fn unambiguous(kept: Vec<Candidate>) -> Vec<Candidate> {
     kept.into_iter()
         .zip(keep)
         .filter_map(|(candidate, keep)| keep.then_some(candidate))
+        .collect()
+}
+
+/// The files free emoji go as: each its own small picture, named by the emoji
+/// and its format, with a number added when a name repeats.
+fn emoji_files(used: Vec<chat::CustomEmoji>) -> Vec<chat::OutgoingFile> {
+    let mut counts = std::collections::HashMap::new();
+    used.into_iter()
+        .map(|emoji| {
+            let stem = emoji.text.trim_matches(':');
+            let extension = if emoji.animated { "gif" } else { "png" };
+            let count = counts.entry(stem.to_owned()).or_insert(0);
+            *count += 1;
+            let name = if *count == 1 {
+                format!("{stem}.{extension}")
+            } else {
+                format!("{stem}-{count}.{extension}")
+            };
+            chat::OutgoingFile::remote(name, emoji.picture)
+        })
         .collect()
 }

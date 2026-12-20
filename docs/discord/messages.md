@@ -326,8 +326,13 @@ Yapfast is back, rather than showing an error.
   - *Use emoji from any server.* The emoji picker lists every emoji as usable
     (`emoji_sets_with`), and sending turns `:name:` into `<:name:id>` only
     for the emoji Discord itself accepts there (`native_emoji`). The others
-    become the address of their picture, which Discord shows as the picture
-    in the message (`chat::link_emoji`). Reactions are not changed.
+    go as their own small pictures, uploaded with the message: `:name:` is
+    taken out of the text (`chat::take_emoji`) and a 64 px picture of the
+    emoji is attached under the name `<emoji>.png` or `.gif`
+    (`OutgoingFile::remote`, downloaded by `OpenChannel::send`). A room that
+    takes no files, or a message that has no room left among its ten files,
+    keeps them as links to their pictures (`chat::link_emoji`). Reactions are
+    not changed.
   - *Use stickers from any server.* The sticker picker lists every sticker as
     usable (`StickerPicker::listed_with`). One this account may not send is
     sent by `DiscordCommand::SendStickerPicture`, which downloads the
