@@ -43,7 +43,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          key: windows
+          # Nix store paths are embedded in compiled build scripts, so a Nix
+          # update must not restore binaries linked against the old store.
+          key: windows-${{ hashFiles('nix/flake.lock', 'nix/flake.nix') }}
       - run: nix develop path:./nix#windows --command scripts/build-windows discord --no-installer
       - uses: actions/upload-artifact@v4
         with:
