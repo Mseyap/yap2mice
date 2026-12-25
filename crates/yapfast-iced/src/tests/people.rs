@@ -8,6 +8,7 @@ use std::sync::Arc;
 use iced::{
     Point,
     keyboard::{self, key},
+    mouse,
 };
 use iced_test::{Simulator, simulator::click};
 use yapfast_core::{
@@ -214,6 +215,80 @@ fn a_profiles_more_menu_is_the_persons_own_and_asks_before_a_block() {
         keyboard::Modifiers::default(),
     ));
     assert!(app.client.state().person_dialog.is_none());
+}
+
+#[test]
+fn a_profiles_local_nickname_can_be_saved_edited_and_removed() {
+    let (mut app, _folder) = preview();
+    app.client.app = yapfast_core::application::member_server(&["30"]);
+    change(&mut app, |_| {});
+    for (label, before, input, expected) in [
+        ("Add nickname", "", "  Pal  ", "Pal"),
+        ("Change local nickname", "Pal", "Buddy", "Buddy"),
+        ("Change local nickname", "Buddy", "  ", "Cara"),
+    ] {
+        let _ = app.update(Message::Profile(profile::Event::More("3".into())));
+        let index = menu_rows(&app)
+            .iter()
+            .position(|row| row == label)
+            .expect(label);
+        let _ = app.update(Message::Menu(crate::menus::Event::Choose(index)));
+        let dialog = app
+            .client
+            .state()
+            .person_dialog
+            .as_ref()
+            .expect("nickname dialog");
+        assert_eq!(dialog.ask, PersonAsk::LocalNickname);
+        assert_eq!(dialog.text.as_deref(), Some(before));
+        let _ = app.update(Message::Person(person_menu::Event::Text(input.into())));
+        let _ = app.update(Message::Person(person_menu::Event::Answer));
+        assert!(app.client.state().person_dialog.is_none());
+        let state = app.client.state();
+        assert_eq!(app.layout.display_name(state, "3", "Cara"), expected);
+        let restored = crate::layout::Layout::read(app.client.root());
+        assert_eq!(restored.display_name(state, "discord:3", "Cara"), expected);
+        assert_eq!(restored.display_name(state, "4", "Dave"), "Dave");
+    }
+}
+
+#[test]
+fn switching_accounts_hides_the_local_nickname_and_closes_its_editor() {
+    let (mut app, _folder) = preview();
+    app.client.app = yapfast_core::application::member_server(&["30"]);
+    change(&mut app, |_| {});
+    let edit = |app: &mut App, label: &str| {
+        let _ = app.update(Message::Profile(profile::Event::More("4".into())));
+        let index = menu_rows(app)
+            .iter()
+            .position(|row| row == label)
+            .expect(label);
+        let _ = app.update(Message::Menu(crate::menus::Event::Choose(index)));
+    };
+    edit(&mut app, "Add nickname");
+    let _ = app.update(Message::Person(person_menu::Event::Text("Buddy".into())));
+    let _ = app.update(Message::Person(person_menu::Event::Answer));
+    edit(&mut app, "Change local nickname");
+    assert_eq!(app.person.text, "Buddy");
+    app.client
+        .app
+        .apply(yapfast_core::chat::Event::DiscordSwitched);
+    change(&mut app, |state| {
+        state.account = Some("2".into());
+        state.discord_user = Some("2".into());
+        state.friends = vec![friend("4", "Dave", Presence::Online)];
+    });
+    assert!(app.client.state().person_dialog.is_none());
+    assert!(app.person.text.is_empty());
+    assert!(app.layout.nickname(app.client.state(), "4").is_none());
+    dm_screen(&mut app, DmScreen::Friends);
+    assert!(shows(&app, "Dave") && !shows(&app, "Buddy"));
+    change(&mut app, |state| {
+        state.account = Some("1".into());
+        state.discord_user = Some("1".into());
+    });
+    let _ = app.update(Message::Friends(friends::Event::Filter("bud".into())));
+    assert!(shows(&app, "Buddy"));
 }
 
 #[test]
@@ -430,6 +505,26 @@ fn requests_list_someone_once_with_their_message() {
         ui.click("SPAM — 1").expect("the spam heading");
     });
     assert!(shows(&app, "Maybe spam"));
+    // Clicking any requester opens their full profile.
+    for (id, name, about) in [
+        ("10", "Lena", "Sent you a friend request and a message"),
+        ("11", "Max", "You sent a friend request"),
+        ("12", "Sam", "Maybe spam"),
+    ] {
+        interact(&mut app, |ui| {
+            ui.click(about).expect("the requester's row");
+        });
+        let view = app
+            .client
+            .state()
+            .profile
+            .as_ref()
+            .expect("the profile opened");
+        assert!(view.large);
+        assert_eq!(view.profile.id, id);
+        assert_eq!(view.profile.name, name);
+        let _ = app.update(Message::Profile(crate::profile::Event::Close));
+    }
 }
 
 #[test]
@@ -1227,6 +1322,8 @@ fn view_full_bio_shows_when_the_bio_is_taller_than_three_lines_as_laid_out() {
 #[test]
 fn a_hidden_member_list_keeps_no_lines_and_builds_them_again_when_shown() {
     let (mut app, _folder) = preview();
+    app.layout.sync_reduced_motion = false;
+    app.layout.reduce_motion = true;
     app.show_roster(false);
     assert!(!app.roster.lines.is_empty(), "the list shows");
     let _ = app.update(Message::Members(crate::members::Event::Toggle));
@@ -1254,8 +1351,95 @@ fn a_hidden_member_list_keeps_no_lines_and_builds_them_again_when_shown() {
 }
 
 #[test]
+fn member_pane_animates_and_releases_its_roster_after_closing() {
+    let (mut app, _folder) = preview();
+    app.layout.sync_reduced_motion = false;
+    app.layout.reduce_motion = false;
+    app.show_roster(false);
+    let full = crate::members::shown_width(&app);
+    assert!(full > 0.0);
+    let now = std::time::Instant::now();
+    let _ = app.update(Message::Members(crate::members::Event::Toggle));
+    assert_eq!(crate::members::shown_width(&app), full);
+    assert!(!app.roster.lines.is_empty());
+    let half = now + app.theme.motion().popup / 2;
+    let _ = app.update(Message::Members(crate::members::Event::PaneFrame(half)));
+    let middle = crate::members::shown_width(&app);
+    assert!(middle > 0.0 && middle < full);
+    let _ = app.update(Message::Members(crate::members::Event::Toggle));
+    assert_eq!(crate::members::shown_width(&app), middle);
+    let end = std::time::Instant::now() + app.theme.motion().popup;
+    let _ = app.update(Message::Members(crate::members::Event::PaneFrame(end)));
+    assert_eq!(crate::members::shown_width(&app), full);
+    let _ = app.update(Message::Members(crate::members::Event::Toggle));
+    let end = std::time::Instant::now() + app.theme.motion().popup;
+    let _ = app.update(Message::Members(crate::members::Event::PaneFrame(end)));
+    assert_eq!(crate::members::shown_width(&app), 0.0);
+    assert!(app.roster.lines.is_empty());
+    assert!(crate::members::pane_subscription(&app).is_none());
+}
+
+#[test]
+fn member_pane_expands_on_hover_and_snaps_in_light_mode() {
+    let (mut app, _folder) = super::themed(
+        serde_json::json!({ "layout": { "members": "collapsed" } }),
+        &[],
+    );
+    app.layout.sync_reduced_motion = false;
+    app.layout.reduce_motion = false;
+    assert_eq!(crate::members::shown_width(&app), 56.0);
+    let _ = app.update(Message::Members(crate::members::Event::Collapsed(true)));
+    assert_eq!(crate::members::shown_width(&app), 56.0);
+    let now = std::time::Instant::now() + app.theme.motion().popup;
+    let _ = app.update(Message::Members(crate::members::Event::PaneFrame(now)));
+    let full = crate::members::width(&app.layout, &app.theme);
+    assert_eq!(crate::members::shown_width(&app), full);
+    let _ = app.update(Message::Members(crate::members::Event::Collapsed(false)));
+    assert_eq!(crate::members::shown_width(&app), full);
+    let now = std::time::Instant::now() + app.theme.motion().popup;
+    let _ = app.update(Message::Members(crate::members::Event::PaneFrame(now)));
+    assert_eq!(crate::members::shown_width(&app), 56.0);
+    app.layout.theme_performance = yapfast_core::themes::Performance::Light;
+    let _ = app.update(Message::Members(crate::members::Event::Collapsed(true)));
+    assert_eq!(crate::members::shown_width(&app), full);
+    assert!(crate::members::pane_subscription(&app).is_none());
+}
+
+/// Part closed, the pane still has the room a theme's art reserves beside
+/// its rows, so it doesn't jump by it as it starts and stops.
+#[test]
+fn a_moving_member_pane_keeps_the_room_a_theme_reserves_in_it() {
+    let (mut app, _folder) = super::themed(
+        serde_json::json!({ "art": { "surfaces": {
+            "members": { "texture": "paper", "reserve": { "left": 24 } }
+        } } }),
+        &[],
+    );
+    app.layout.sync_reduced_motion = false;
+    app.layout.reduce_motion = false;
+    app.show_roster(false);
+    let name = |app: &mut crate::app::App| {
+        let mut at = 0.0;
+        interact(app, |ui| at = last(ui, "Riley").x);
+        at
+    };
+    let still = name(&mut app);
+    let full = crate::members::shown_width(&app);
+    let _ = app.update(Message::Members(crate::members::Event::Toggle));
+    let half = std::time::Instant::now() + app.theme.motion().popup / 2;
+    let _ = app.update(Message::Members(crate::members::Event::PaneFrame(half)));
+    let shown = crate::members::shown_width(&app);
+    assert!(shown > 0.0 && shown < full);
+    let moved = name(&mut app) - still;
+    let expected = (full + 24.0) * (1.0 - shown / full);
+    assert!((moved - expected).abs() < 1.0, "{moved}, not {expected}");
+}
+
+#[test]
 fn a_narrow_window_opens_the_member_list_over_the_chat() {
     let (mut app, _folder) = preview();
+    app.layout.sync_reduced_motion = false;
+    app.layout.reduce_motion = true;
     let resize = |app: &mut App, width| {
         let size = iced::Size::new(width, 1536.0);
         let _ = app.update(Message::Shell(crate::shell::Event::Resized(size)));
@@ -1386,6 +1570,63 @@ fn a_member_clicked_in_the_list_shows_their_card_until_a_click_outside() {
     });
     assert!(app.profiles.card.is_none());
     assert!(app.client.state().profile.is_none());
+}
+
+#[test]
+fn a_right_click_outside_a_menu_opens_the_menu_of_whats_under_it() {
+    let (mut app, _folder) = preview();
+    let menu = |app: &App| {
+        let menu = app.win.menu.as_ref().expect("a menu");
+        (menu.item.is_some(), menu.place.clone(), menu.at)
+    };
+    let press = |app: &mut App, at: Point, button| {
+        interact(app, |ui| {
+            ui.point_at(at);
+            ui.simulate([
+                iced::Event::Mouse(mouse::Event::ButtonPressed(button)),
+                iced::Event::Mouse(mouse::Event::ButtonReleased(button)),
+            ]);
+        });
+    };
+    interact(&mut app, |ui| right_click(ui, RILEYS));
+    let (message, _, message_at) = menu(&app);
+    assert!(message, "the message's");
+
+    // The last "Riley" is the member list's.
+    let mut line = Point::ORIGIN;
+    interact(&mut app, |ui| line = last(ui, "Riley"));
+    press(&mut app, line, mouse::Button::Right);
+    let (message, person, at) = menu(&app);
+    assert!(!message && person.is_some(), "Riley's, not the message's");
+    assert!((at.x - line.x).abs() < 1.0 && (at.y - line.y).abs() < 1.0);
+    // The list is at the window's right: the menu opens left of the pointer.
+    {
+        let mut ui = Simulator::with_size(iced::Settings::default(), app.shell.frame, app.view());
+        let row = ui.find("Profile").expect("a row").bounds();
+        assert!(row.x + row.width < line.x, "{row:?} left of {line:?}");
+    }
+
+    // And back, to a message from a member's.
+    press(&mut app, message_at, mouse::Button::Right);
+    assert!(menu(&app).0, "the message's again");
+
+    // On the menu itself it stays open.
+    press(
+        &mut app,
+        message_at + iced::Vector::new(20.0, 60.0),
+        mouse::Button::Right,
+    );
+    assert!(menu(&app).0, "still open");
+
+    // A left click outside only closes it.
+    press(&mut app, line, mouse::Button::Left);
+    assert!(app.win.menu.is_none());
+    assert!(app.profiles.card.is_none(), "the row took no click");
+
+    // So does a right click where nothing has a menu.
+    interact(&mut app, |ui| right_click(ui, RILEYS));
+    press(&mut app, Point::new(1.0, 1.0), mouse::Button::Right);
+    assert!(app.win.menu.is_none());
 }
 
 /// Riley, a friend, in Co-op crew's Party voice channel, with the window

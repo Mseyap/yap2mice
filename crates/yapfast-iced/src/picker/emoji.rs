@@ -7,28 +7,25 @@
 //! emoji has a star that keeps it among the favourites, as Discord's
 //! settings keep them.
 //!
-//! A server's emoji are tiles that say where the emoji sits, made when the
-//! tile comes into sight (`Item::Slot`), so a large account's thousands are
-//! laid out at each opening and not copied.
-//!
 //! Only the tiles near the viewport are built, and only their pictures
 //! made, each once, at the size it shows (36 px) from the Twemoji font's
 //! PNGs; the tab holds them alone, and lets go of them with itself. The
-//! custom emoji's pictures are the core's: those within three screens of
+//! custom emoji's pictures are the core's: those up to three screens ahead of
 //! what shows are asked for, those in sight first, and the rest let go of
 //! as the grid scrolls on, so a large account's emoji cost a few screens
 //! of memory however far it goes; leaving the tab lets go of them all.
 
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
-    sync::OnceLock,
+    sync::{OnceLock, mpsc},
+    time::{Duration, Instant},
 };
 
 use iced::{
     Alignment, Element, Length, Rectangle, Size, Task,
-    advanced::image::Handle,
+    advanced::{graphics::text::cosmic_text, image::Handle},
     widget::{Space, button, column, container, mouse_area, row, stack},
 };
 use yapfast_core::{
@@ -53,11 +50,13 @@ use crate::{
 };
 
 const CELL: f32 = 56.0;
+/// Build two extra rows on either side. Picture prefetch reaches farther.
+const ROW_MARGIN: f32 = 2.0 * CELL;
 const GLYPH: u32 = 36;
 const HEADING: f32 = 28.0;
 /// The grid's padding beside its cells.
 const INSET: f32 = 8.0;
-/// How many screens either side of what shows the custom emoji's pictures
+/// How many screens in the direction of travel the custom emoji's pictures
 /// are asked for ahead and kept: a scroll finds them come, and a row
 /// further off lets go of its own.
 const REACH: f32 = 3.0;
@@ -69,52 +68,90 @@ struct Category {
     emoji: Vec<&'static str>,
 }
 
-/// How many emoji are checked against the font under one hold of the font
-/// system, which text layout shares: the check shapes each one.
-const CHECKED_TOGETHER: usize = 32;
+struct Catalog {
+    categories: Vec<Category>,
+    // Borrow the original PNGs from the embedded font. No decoded pixels
+    // survive scrolling out of view.
+    images: Box<[Glyph]>,
+}
 
-/// Every category with the emoji Twemoji draws as one picture, in Unicode's
-/// order, up to Unicode 15.0, Symbols closing with the lone letters from Z to
-/// A as Discord's client lists them. Shaping some 3,700 emoji took the first
-/// picker to open a long hitch, so [`warm`] works it out at launch, off the
-/// window's thread, and gives the font system back between slices so the
-/// window's own text goes on meanwhile; a caller that comes first waits
-/// for it, as it would have done.
-fn shared_catalog() -> &'static [Category] {
-    static CATALOG: OnceLock<Vec<Category>> = OnceLock::new();
+struct Glyph {
+    key: &'static str,
+    png: Option<&'static [u8]>,
+}
+
+impl Catalog {
+    fn find(&self, key: &str) -> Option<&Glyph> {
+        self.images
+            .binary_search_by(|glyph| glyph.key.cmp(key))
+            .ok()
+            .map(|i| &self.images[i])
+    }
+}
+
+fn catalog() -> &'static Catalog {
+    use cosmic_text::skrifa::{
+        FontRef, GlyphId,
+        bitmap::{BitmapData, BitmapStrikes},
+    };
+    static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        emojis::Group::iter()
+        let mut fonts = iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("font system");
+        let system = fonts.raw();
+        let font = FontRef::new(crate::TWEMOJI).expect("built-in Twemoji");
+        let strike = BitmapStrikes::new(&font).get(0);
+        let mut images = Vec::new();
+        let mut include = |key: &'static str| {
+            let Some(glyph) = paint::twemoji_glyph(system, key, 16.0) else {
+                return false;
+            };
+            let png = strike.as_ref().and_then(|strike| {
+                let bitmap = strike.get(GlyphId::new(u32::from(glyph.glyph_id)))?;
+                if let BitmapData::Png(bytes) = bitmap.data {
+                    Some(bytes)
+                } else {
+                    None
+                }
+            });
+            images.push(Glyph { key, png });
+            true
+        };
+        let categories = emojis::Group::iter()
             .map(|group| {
                 let (icon, name) = names::category(group);
-                let mut candidates: Vec<&'static str> = group
+                let mut emoji: Vec<_> = group
                     .emojis()
-                    .filter(|emoji| emoji.unicode_version() <= names::NEWEST)
+                    .filter(|emoji| {
+                        emoji.unicode_version() <= names::NEWEST && include(emoji.as_str())
+                    })
                     .map(emojis::Emoji::as_str)
                     .collect();
                 if group == emojis::Group::Symbols {
-                    candidates.extend(
+                    emoji.extend(
                         names::regional_indicators()
                             .iter()
                             .rev()
-                            .map(|&(_, glyph)| glyph),
-                    );
-                }
-                let mut emoji = Vec::with_capacity(candidates.len());
-                for slice in candidates.chunks(CHECKED_TOGETHER) {
-                    let mut system = iced::advanced::graphics::text::font_system()
-                        .write()
-                        .expect("font system");
-                    emoji.extend(
-                        slice
-                            .iter()
-                            .copied()
-                            .filter(|key| paint::has_emoji(system.raw(), key)),
+                            .map(|&(_, glyph)| glyph)
+                            .filter(|glyph| include(glyph)),
                     );
                 }
                 Category { icon, name, emoji }
             })
-            .collect()
+            .collect();
+        // This index lives for the process lifetime. Keep only the entries
+        // themselves, without spare hash buckets or capacity.
+        images.sort_unstable_by_key(|glyph| glyph.key);
+        Catalog {
+            categories,
+            images: images.into_boxed_slice(),
+        }
     })
+}
+
+fn shared_catalog() -> &'static [Category] {
+    &catalog().categories
 }
 
 /// Works the catalog out on a thread of its own, once the fonts are
@@ -123,25 +160,75 @@ pub fn warm() {
     let started = std::thread::Builder::new()
         .name("emoji-catalog".into())
         .spawn(|| {
-            drawn("");
+            let _ = catalog();
         });
     if let Err(error) = started {
         tracing::warn!(%error, "could not start the emoji catalog's thread");
     }
 }
 
-/// Whether the client draws this Unicode emoji: one of the catalog's,
-/// which has only those Twemoji has a picture for.
+/// Whether Twemoji draws this sequence as a single glyph.
 pub fn drawn(key: &str) -> bool {
-    static DRAWN: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    DRAWN
-        .get_or_init(|| {
-            shared_catalog()
-                .iter()
-                .flat_map(|category| category.emoji.iter().copied())
-                .collect()
+    catalog().find(key).is_some()
+}
+
+#[test]
+fn picker_png_matches_shaped_twemoji() {
+    crate::tests::install_fonts();
+    let catalog = catalog();
+    assert!(catalog.images.iter().all(|glyph| glyph.png.is_some()));
+    let mut fonts = iced::advanced::graphics::text::font_system()
+        .write()
+        .expect("font system");
+    for key in ["≡ƒÿÇ", "≡ƒçª", "1∩╕ÅΓâú", "≡ƒæ¿ΓÇì≡ƒæ⌐ΓÇì≡ƒæº", "Γ¥ñ∩╕Å"] {
+        let png = catalog.find(key).unwrap().png.expect("embedded PNG");
+        for size in [36, 45, 54] {
+            let direct = paint::emoji_png(png, size).unwrap();
+            let shaped = paint::emoji(fonts.raw(), key, size).unwrap();
+            assert!(direct.pixels == shaped.pixels, "{key} at {size}");
+        }
+    }
+}
+
+#[test]
+fn moving_the_open_picker_between_monitors_replaces_unicode_pictures() {
+    let (mut app, _folder) = crate::tests::preview();
+    let id = app.shell.window.unwrap();
+    let _ = app.update(Message::OpenPicker(
+        Target::Composer,
+        crate::picker::Tab::Emoji,
+    ));
+    for scale in [1.0, 1.25, 1.5, 1.0] {
+        let _ = app.update(Message::Shell(crate::shell::Event::MonitorScaled(
+            id,
+            Some(scale),
+        )));
+        drop(app.view());
+        let picker = app.win.picker.get().unwrap();
+        let tab = picker.emoji_tab().unwrap();
+        let pictures = tab.pictures.borrow();
+        let sizes = [16, 32, GLYPH].map(|side| pictures::window_pixels(side, scale));
+        assert!(pictures.keys().any(|(_, size)| *size == sizes[2]));
+        assert!(pictures.keys().all(|(_, size)| sizes.contains(size)));
+    }
+}
+
+#[test]
+fn expired_emoji_work_skips_queued_glyphs() {
+    crate::tests::install_fonts();
+    let decoder = Decoder::start().unwrap();
+    let (reply, done) = mpsc::channel();
+    let png = catalog().find("≡ƒÿÇ").unwrap().png.unwrap();
+    decoder
+        .send
+        .send(Job {
+            items: vec![("≡ƒÿÇ", png, None)],
+            size: GLYPH,
+            deadline: Instant::now(),
+            reply,
         })
-        .contains(key)
+        .unwrap();
+    assert!(done.recv().unwrap()[0].2.is_none());
 }
 
 #[test]
@@ -156,17 +243,16 @@ fn standalone_regional_indicators_are_drawn() {
         .expect("Symbols");
     assert_eq!(
         symbols.emoji[symbols.emoji.len() - 26..].first(),
-        Some(&"🇿")
+        Some(&"≡ƒç┐")
     );
-    assert_eq!(symbols.emoji.last(), Some(&"🇦"), "Z to A, as on Discord");
+    assert_eq!(symbols.emoji.last(), Some(&"≡ƒçª"), "Z to A, as on Discord");
 }
 
-/// An emoji the grid shows. A custom one is boxed so a tile stays small:
-/// the grid holds a tile for every emoji of every server.
+/// An emoji the grid shows.
 #[derive(Clone, Debug)]
 pub enum Face {
     Unicode(&'static str),
-    Custom(Box<CustomEmoji>),
+    Custom(CustomEmoji),
 }
 
 impl Face {
@@ -206,23 +292,76 @@ pub enum Item {
     },
 }
 
+type Batch = Vec<(&'static str, &'static [u8], Option<Handle>)>;
+
+struct Job {
+    items: Batch,
+    size: u32,
+    deadline: Instant,
+    reply: mpsc::Sender<Batch>,
+}
+
+/// Dropping the tab closes the channel and releases the worker.
+struct Decoder {
+    send: mpsc::SyncSender<Job>,
+}
+
+impl Decoder {
+    fn start() -> Option<Self> {
+        let (send, jobs) = mpsc::sync_channel::<Job>(1);
+        std::thread::Builder::new()
+            .name("picker-emoji".into())
+            .spawn(move || {
+                while let Ok(mut job) = jobs.recv() {
+                    for (_, png, handle) in &mut job.items {
+                        if Instant::now() >= job.deadline {
+                            break;
+                        }
+                        *handle = paint::emoji_png(png, job.size).map(pictures::handle);
+                    }
+                    // A late result belongs only to the view that asked.
+                    drop(job.reply.send(job.items));
+                }
+            })
+            .ok()?;
+        Some(Self { send })
+    }
+}
+
 /// The tab's layout and the pictures it made.
 #[derive(Default)]
 pub struct Emoji {
     grid: Grid<Item, Mark>,
     /// The section each heading heads, by the heading's place.
     headings: HashMap<usize, usize>,
+    decoders: OnceCell<Vec<Decoder>>,
     pictures: RefCell<HashMap<(&'static str, u32), Handle>>,
     used: RefCell<HashSet<(&'static str, u32)>>,
     /// The animated custom emoji playing in the grid's cells, which go
     /// with the tab, before the heap is given back.
     players: crate::animated::Players,
+    /// One past the last custom cell. Scrolling through the Unicode
+    /// categories beyond it leaves the set of custom pictures unchanged.
+    custom_end: usize,
+    last_top: f32,
+    upwards: bool,
     /// The layout and the tiles, from and to, whose custom emoji's
     /// pictures were last asked for and kept.
     reached: Option<(u64, usize, usize)>,
 }
 
 impl Emoji {
+    /// Headings and cells are ordered by both top and bottom edge.
+    /// Keep absolute tile indices for widget state, hover and clicks.
+    fn range(&self, scroll: kit::Scroll, margin: f32) -> std::ops::Range<usize> {
+        let tiles = &self.grid.tiles;
+        let top = scroll.top - margin;
+        let bottom = scroll.top + scroll.height + margin;
+        let from = tiles.partition_point(|tile| tile.at.y + tile.at.height < top);
+        let to = tiles.partition_point(|tile| tile.at.y <= bottom);
+        from..to.max(from)
+    }
+
     /// The grid's players.
     #[cfg(test)]
     pub fn players(&self) -> &crate::animated::Players {
@@ -246,13 +385,71 @@ impl Emoji {
             .collect()
     }
 
+    /// A fast wheel step can expose dozens of new PNGs. Split a large
+    /// batch across at most three cores and do one part here.
+    fn prepare(&self, visible: std::ops::Range<usize>, size: u32) {
+        let mut pictures = self.pictures.borrow_mut();
+        let mut missing = Vec::new();
+        for tile in &self.grid.tiles[visible] {
+            if let Item::Cell {
+                face: Face::Unicode(key),
+                ..
+            } = &tile.item
+                && !pictures.contains_key(&(*key, size))
+                && let Some(png) = catalog().find(key).and_then(|glyph| glyph.png)
+            {
+                missing.push((*key, png, None));
+            }
+        }
+        if missing.len() < 12 {
+            return;
+        }
+        let helpers = self.decoders.get_or_init(|| {
+            let cores = std::thread::available_parallelism().map_or(1, usize::from);
+            (1..cores.min(3)).filter_map(|_| Decoder::start()).collect()
+        });
+        let batch = missing.len().div_ceil(helpers.len() + 1);
+        // Both workers share one deadline. If a worker is busy or late,
+        // picture() supplies its cells without waiting for a stale batch.
+        let deadline = Instant::now() + Duration::from_millis(4);
+        let (reply, done) = mpsc::channel();
+        for helper in helpers {
+            let items = missing.split_off(missing.len().saturating_sub(batch));
+            drop(helper.send.try_send(Job {
+                items,
+                size,
+                deadline,
+                reply: reply.clone(),
+            }));
+        }
+        drop(reply);
+        for (_, png, handle) in &mut missing {
+            *handle = paint::emoji_png(png, size).map(pictures::handle);
+        }
+        while let Ok(batch) = done.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            missing.extend(batch);
+        }
+        for (key, _, handle) in missing {
+            if let Some(handle) = handle {
+                pictures.insert((key, size), handle);
+            }
+        }
+    }
+
     /// A Unicode emoji's picture at `size`, made once while it's in sight.
     fn picture(&self, key: &'static str, size: u32) -> Option<Handle> {
         self.used.borrow_mut().insert((key, size));
         if let Some(handle) = self.pictures.borrow().get(&(key, size)) {
             return Some(handle.clone());
         }
-        let canvas = {
+        let direct = catalog()
+            .find(key)
+            .and_then(|glyph| glyph.png)
+            .and_then(|bytes| paint::emoji_png(bytes, size));
+        let canvas = if let Some(canvas) = direct {
+            canvas
+        } else {
             let mut system = iced::advanced::graphics::text::font_system()
                 .write()
                 .expect("font system");
@@ -407,9 +604,7 @@ impl Picker {
             .collect();
         // A key of the account's lists as the grid shows it.
         let face = |key: &str| match key.rsplit_once(':') {
-            Some((_, id)) => custom
-                .get(id)
-                .map(|emoji| Face::Custom(Box::new((*emoji).clone()))),
+            Some((_, id)) => custom.get(id).map(|emoji| Face::Custom((*emoji).clone())),
             None => names::unicode_glyph(key).map(Face::Unicode),
         };
         // A cell of the grid, starred when the account keeps it among its
@@ -418,7 +613,9 @@ impl Picker {
             let favorite = !starred.is_empty()
                 && match &face {
                     Face::Unicode(key) => starred.contains(key),
-                    Face::Custom(_) => starred.contains(face.key().as_str()),
+                    Face::Custom(emoji) => {
+                        starred.contains(names::custom_key(emoji).as_str())
+                    }
                 };
             Item::Cell {
                 face,
@@ -430,6 +627,7 @@ impl Picker {
         let mut grid = Grid::default();
         let mut headings = HashMap::new();
         let mut top = 0.0;
+        let mut custom_end = 0;
         let mut section = |grid: &mut Grid<Item, Mark>,
                            heading: Option<(String, Mark)>,
                            cells: Vec<Item>| {
@@ -454,6 +652,15 @@ impl Picker {
             }
             for (index, item) in cells.into_iter().enumerate() {
                 let (column, line) = (index % columns, index / columns);
+                if matches!(
+                    &item,
+                    Item::Cell {
+                        face: Face::Custom(_),
+                        ..
+                    } | Item::Slot { .. }
+                ) {
+                    custom_end = grid.tiles.len() + 1;
+                }
                 grid.place(
                     Rectangle::new(
                         iced::Point::new(INSET + column as f32 * CELL, top + line as f32 * CELL),
@@ -475,7 +682,7 @@ impl Picker {
                 .into_iter()
                 .map(|emoji| {
                     let usable = emoji.usable;
-                    cell(Face::Custom(Box::new(emoji)), usable)
+                    cell(Face::Custom(emoji), usable)
                 })
                 .collect();
             cells.extend(
@@ -519,7 +726,7 @@ impl Picker {
                         else {
                             continue;
                         };
-                        Mark::Face(Face::Custom(Box::new(first)))
+                        Mark::Face(Face::Custom(first))
                     }
                 };
                 let place = shelf.place as u32;
@@ -557,6 +764,7 @@ impl Picker {
             elapsed = ?started.elapsed(),
             "laid out the emoji grid"
         );
+        tab.custom_end = custom_end;
         tab.grid = grid;
         tab.headings = headings;
         picker.hover = None;
@@ -581,17 +789,30 @@ impl Picker {
             return;
         };
         let (top, bottom) = (scroll.top, scroll.top + scroll.height);
-        let reach = REACH * scroll.height;
-        // The tiles go down the grid in their order.
-        let tiles = &tab.grid.tiles;
-        let from = tiles.partition_point(|tile| tile.at.y + tile.at.height < top - reach);
-        let to = tiles.partition_point(|tile| tile.at.y <= bottom + reach);
-        if tab.reached == Some((built, from, to)) {
+        // Keep the full prefetch distance ahead. One screen behind covers
+        // small reversals without holding another two screens of bitmaps.
+        if top < CELL {
+            tab.upwards = false;
+            tab.last_top = top;
+        } else if (top - tab.last_top).abs() >= CELL || tab.reached.is_none() {
+            tab.upwards = top < tab.last_top;
+            tab.last_top = top;
+        }
+        let mut ahead = scroll;
+        let extra = (REACH - 1.0) * scroll.height;
+        if tab.upwards {
+            ahead.top -= extra;
+        }
+        ahead.height += extra;
+        let range = tab.range(ahead, scroll.height);
+        let range = range.start.min(tab.custom_end)..range.end.min(tab.custom_end);
+        let reached = (built, range.start, range.end);
+        if tab.reached == Some(reached) {
             return;
         }
-        tab.reached = Some((built, from, to));
+        tab.reached = Some(reached);
         let make = cx.client.app.emoji_maker();
-        let mut near: Vec<(f32, String)> = tiles[from..to.max(from)]
+        let candidates: Vec<(f32, String)> = tab.grid.tiles[range.clone()]
             .iter()
             .filter_map(|tile| {
                 let picture = match &tile.item {
@@ -604,24 +825,34 @@ impl Picker {
                     }
                     _ => return None,
                 };
+                if picture.is_empty() {
+                    return None;
+                }
                 let away = (top - tile.at.y - tile.at.height)
                     .max(tile.at.y - bottom)
                     .max(0.0);
                 Some((away, picture))
             })
             .collect();
-        // Done with the app, which the request below changes.
         drop(make);
-        // Stable, so those in sight keep the grid's order.
-        near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let pictures = &cx.state().pictures;
-        let missing: Vec<String> = near
-            .iter()
-            .filter(|(_, url)| !url.is_empty() && !pictures.contains_key(url.as_str()))
-            .map(|(_, url)| url.clone())
-            .collect();
-        let mut keep: Vec<String> = near.into_iter().map(|(_, url)| url).collect();
-        keep.extend(tab.pictures());
+        let mut keep = Vec::with_capacity(range.len());
+        let mut missing = Vec::new();
+        for (away, url) in candidates {
+            if !cx.state().pictures.contains_key(url.as_str())
+                && !cx.client.app.picture_requested(&url)
+            {
+                missing.push((away, url.clone()));
+            }
+            keep.push(url);
+        }
+        // pictures_shown includes the rail. An empty keep list signals
+        // closure, so include the rail explicitly when only Unicode shows.
+        if keep.is_empty() {
+            keep = tab.pictures();
+        }
+        // Only new requests need sorting. Keep visible tiles in grid order.
+        missing.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let missing = missing.into_iter().map(|(_, url)| url.clone()).collect();
         cx.request(Request::KeepEmoji {
             near: keep,
             first: missing,
@@ -637,7 +868,7 @@ impl Picker {
             Item::Slot { place, emoji, .. } => {
                 let emoji = app.emoji_maker()(*place as usize, *emoji as usize)?;
                 let usable = emoji.usable;
-                Some((Face::Custom(Box::new(emoji)), usable))
+                Some((Face::Custom(emoji), usable))
             }
             Item::Heading(_) => None,
         }
@@ -765,9 +996,13 @@ impl<'a> View<'a> {
             (!searching)
                 .then(|| tab.grid.current(picker.scroll))
                 .flatten(),
+            picker.tab,
             theme,
         );
         let wash = theme.wash(0.12);
+        let visible = tab.range(picker.scroll, ROW_MARGIN);
+        tab.prepare(visible.clone(), self.cx.pixels(GLYPH));
+        let tiles = visible.map(|index| (index, &tab.grid.tiles[index]));
         // What this account may use is worked out once for the view, and
         // the emoji of the tiles in sight are made from it.
         let make = self.cx.app.emoji_maker();
@@ -819,34 +1054,32 @@ impl<'a> View<'a> {
                 .into();
             tile
         };
-        let rows = tab
-            .grid
-            .rows(picker.scroll, picker.built, |index, item, _| match item {
-                Item::Heading(name) => {
-                    let mark = tab
-                        .headings
-                        .get(&index)
-                        .and_then(|section| tab.grid.sections.get(*section))
-                        .map(|section| self.section_mark(tab, &section.mark, 16.0, 16));
-                    kit::heading(mark, name, theme)
+        let rows = tab.grid.rows_for(tiles, picker.built, |index, item, _| match item {
+            Item::Heading(name) => {
+                let mark = tab
+                    .headings
+                    .get(&index)
+                    .and_then(|section| tab.grid.sections.get(*section))
+                    .map(|section| self.section_mark(tab, &section.mark, 16.0, 16));
+                kit::heading(mark, name, theme)
+            }
+            Item::Cell {
+                face,
+                usable,
+                favorite,
+            } => shown_cell(index, face, *usable, *favorite),
+            Item::Slot {
+                place,
+                emoji,
+                favorite,
+            } => match make(*place as usize, *emoji as usize) {
+                Some(emoji) => {
+                    let usable = emoji.usable;
+                    shown_cell(index, &Face::Custom(emoji), usable, *favorite)
                 }
-                Item::Cell {
-                    face,
-                    usable,
-                    favorite,
-                } => shown_cell(index, face, *usable, *favorite),
-                Item::Slot {
-                    place,
-                    emoji,
-                    favorite,
-                } => match make(*place as usize, *emoji as usize) {
-                    Some(emoji) => {
-                        let usable = emoji.usable;
-                        shown_cell(index, &Face::Custom(Box::new(emoji)), usable, *favorite)
-                    }
-                    None => Space::new().width(CELL).height(CELL).into(),
-                },
-            });
+                None => Space::new().width(CELL).height(CELL).into(),
+            },
+        });
         let grid: Element<'a, Message> = if tab.grid.tiles.is_empty() {
             kit::note(
                 i18n::fill(tr("No emoji match \"{}\"."), &[&picker.field.text().trim()]),
@@ -862,7 +1095,7 @@ impl<'a> View<'a> {
                 .and_then(|index| match &tab.grid.tiles.get(index)?.item {
                     Item::Cell { face, .. } => Some(face.clone()),
                     Item::Slot { place, emoji, .. } => make(*place as usize, *emoji as usize)
-                        .map(|emoji| Face::Custom(Box::new(emoji))),
+                        .map(Face::Custom),
                     Item::Heading(_) => None,
                 });
         // Else the rail's section under the pointer, by its mark and name.
@@ -908,12 +1141,59 @@ impl<'a> View<'a> {
         tab.pictures
             .borrow_mut()
             .retain(|key, _| used.contains(key));
-        // A tab's view that is slow to make, with how many pictures it
-        // holds: the first one after it opens makes them all.
         let elapsed = started.elapsed();
         if elapsed > std::time::Duration::from_millis(8) {
             tracing::debug!(?elapsed, pictures = used.len(), "the emoji view was slow");
         }
         view.into()
+    }
+}
+
+#[test]
+fn emoji_range_keeps_whole_rows_and_absolute_indices_across_headings() {
+    let mut tab = Emoji::default();
+    for _ in 0..3 {
+        let y = tab.grid.height;
+        tab.grid.place(
+            Rectangle::new(iced::Point::new(0.0, y), Size::new(2.0 * CELL, HEADING)),
+            Item::Heading(String::new()),
+        );
+        for row in 0..8 {
+            for x in [0.0, CELL] {
+                tab.grid.place(
+                    Rectangle::new(
+                        iced::Point::new(x, y + HEADING + row as f32 * CELL),
+                        Size::new(CELL, CELL),
+                    ),
+                    Item::Cell {
+                        face: Face::Unicode("≡ƒÿÇ"),
+                        usable: true,
+                        favorite: false,
+                    },
+                );
+            }
+        }
+    }
+    for top in [
+        0.0,
+        HEADING,
+        413.5,
+        2.0 * (HEADING + 8.0 * CELL),
+        tab.grid.height + 500.0,
+    ] {
+        let scroll = kit::Scroll { top, height: 224.0 };
+        for margin in [ROW_MARGIN, REACH * scroll.height] {
+            let expected = tab
+                .grid
+                .tiles
+                .iter()
+                .enumerate()
+                .filter_map(|(index, tile)| {
+                    (tile.at.y + tile.at.height >= top - margin
+                        && tile.at.y <= top + scroll.height + margin)
+                        .then_some(index)
+                });
+            assert!(tab.range(scroll, margin).eq(expected));
+        }
     }
 }

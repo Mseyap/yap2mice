@@ -9,7 +9,7 @@ use iced::{
 };
 
 use crate::{
-    controls::outside,
+    controls::{outside, outside_menu},
     fonts,
     picker::{self, Target},
     theme::Theme,
@@ -29,6 +29,8 @@ impl App {
         crate::widgets::flick::set_scroll_speed(
             f32::from(self.layout.prefs.scroll_speed()) / 100.0,
         );
+        crate::widgets::flick::set_smooth(self.layout.smooth_scroll());
+        crate::widgets::flick::set_reduced_motion(self.layout.reduced_motion());
         // Whatever this returns, what it no longer shows goes at its end.
         let _viewing = self.win.pictures.view();
         if !crate::signin::workspace(self) {
@@ -226,18 +228,15 @@ impl App {
             1.0,
             self.theme.outline,
         );
-        // Under a theme, Discord's outline round the sidebar's top and left,
-        // as the Slint client draws it (in the theme's outline and weight).
-        let sidebar_content = match self.themes.package_layout(&self.theme.id) {
-            // The sidebar's own top corner is 12 px round, as Slint's.
-            Some(layout) => crate::theme_art::top_left_edges(
-                sidebar_content,
-                self.theme.outline,
-                layout.outline_width.unwrap_or(1.0),
-                crate::sidebar::corner(&self.theme),
-            ),
-            _ => sidebar_content,
-        };
+        let package = self.themes.package_layout(&self.theme.id);
+        let sidebar_content = crate::theme_art::top_left_edges(
+            sidebar_content,
+            self.theme.outline,
+            package
+                .and_then(|layout| layout.outline_width)
+                .unwrap_or(1.0),
+            crate::sidebar::corner(&self.theme),
+        );
         // The pin at the top of a folding list, while it's unrolled or
         // pinned.
         let sidebar_content = match sidebar_fold {
@@ -512,6 +511,16 @@ impl App {
             1.0,
             self.theme.outline_chat,
         );
+        // Continue the sidebar's top edge without moving the chat header.
+        let conversation = if package.is_none() && !paned {
+            stack![
+                conversation,
+                crate::controls::bar(self.theme.outline_chat, Length::Fill, 1)
+            ]
+            .into()
+        } else {
+            conversation
+        };
         let conversation = if paned {
             crate::theme_art::pane(conversation, self.ctx(), None)
         } else {
@@ -835,7 +844,7 @@ impl App {
             .and_then(|menu| crate::menus::view(menu, self.ctx()))
         {
             layers = layers
-                .push(outside(Message::Menu(crate::menus::Event::Close), false))
+                .push(outside_menu(Message::Menu(crate::menus::Event::Close)))
                 .push(menu);
         }
         if let Some(window) = crate::reactions::view(&self.reactions, self.ctx()) {
@@ -978,10 +987,7 @@ impl App {
                 .and_then(|menu| crate::menus::view(menu, self.ctx()))
             {
                 layers = layers
-                    .push(crate::controls::outside(
-                        Message::Menu(crate::menus::Event::Close),
-                        false,
-                    ))
+                    .push(outside_menu(Message::Menu(crate::menus::Event::Close)))
                     .push(menu);
             }
         }
@@ -1066,6 +1072,12 @@ impl App {
         };
         self.themes.choose(self.client.root(), &theme.id);
         self.show_theme(theme);
+        if self.theme_icon_changed() {
+            self.requests
+                .push(crate::ctx::Request::Changed(crate::ctx::Pref::DesktopIcon(
+                    crate::desktop::IconTarget::Application,
+                )));
+        }
         self.theme_applied();
         true
     }
